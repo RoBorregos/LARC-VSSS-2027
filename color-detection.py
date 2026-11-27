@@ -1,39 +1,48 @@
 import cv2 as cv
 import numpy as np
-from PIL import Image
 
-"""
-def obtener_limites(color):
-    if color == "rojo":
-        return np.array([0, 100, 100]), np.array([10, 255, 255])
-    elif color == "verde":
-        return np.array([40, 100, 100]), np.array([80, 255, 255])
-    elif color == "azul":
-        return np.array([100, 100, 100]), np.array([140, 255, 255])
-"""
-
-naranja_bajo = np.array([5, 120, 120])
-naranja_alto = np.array([25, 255, 255])
-
+NARANJA_BAJO = np.array([5, 120, 120], dtype=np.uint8)
+NARANJA_ALTO = np.array([25, 255, 255], dtype=np.uint8)
+AREA_MINIMA = 500  # píxeles; descarta ruido
 
 cap = cv.VideoCapture(2)
+if not cap.isOpened():
+    raise RuntimeError("No se pudo abrir la cámara 2")
 
-while True:
-    ret, frame = cap.read()
-    hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
-    
-    mask = cv.inRange(hsv, naranja_bajo, naranja_alto)
+kernel = np.ones((5, 5), np.uint8)
 
-    mask_pillow = Image.fromarray(mask)
-    bbox = mask_pillow.getbbox() 
+try:
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
 
-    if bbox is not None:
-        frame = cv.rectangle(frame, (bbox[0], bbox[1]), (bbox[2], bbox[3]), (0, 255, 0), 5)
-    
-    cv.imshow("Hola", frame)
-    if cv.waitKey(1) & 0xFF == ord('q'):
-        break
+        hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
+        mask = cv.inRange(hsv, NARANJA_BAJO, NARANJA_ALTO)
 
+        # Quita ruido pequeño y rellena huecos dentro del objeto
+        mask = cv.morphologyEx(mask, cv.MORPH_OPEN, kernel)
+        mask = cv.morphologyEx(mask, cv.MORPH_CLOSE, kernel)
 
-cap.release()
-cv.destroyAllWindows()
+        # OpenCV 4 devuelve (contornos, jerarquía); en OpenCV 3 devuelve 3 valores
+        contornos, _ = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+
+        for c in contornos:
+            if cv.contourArea(c) < AREA_MINIMA:
+                continue
+            x, y, w, h = cv.boundingRect(c)
+            cv.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 3)
+
+            # Centroide: el punto que usaría un controlador
+            M = cv.moments(c)
+            if M["m00"] != 0:
+                cx, cy = int(M["m10"] / M["m00"]), int(M["m01"] / M["m00"])
+                cv.circle(frame, (cx, cy), 5, (0, 0, 255), -1)
+
+        cv.imshow("Frame", frame)
+        cv.imshow("Mascara", mask)  # útil para calibrar
+        if cv.waitKey(1) & 0xFF == ord('q'):
+            break
+finally:
+    cap.release()
+    cv.destroyAllWindows()
