@@ -445,7 +445,7 @@ python scripts/view_match.py --help              <span class="c"># todas las opc
 <p>Un robot de VSSS cabe en un cubo de 7.5 cm. El nuestro tiene <strong>tres ruedas omnidireccionales</strong>: ruedas con pequeños rodillos en el borde. Cada rueda empuja normalmente en su dirección de giro, pero sus rodillos le permiten <strong>deslizarse de lado</strong> casi sin resistencia. Con tres de ellas en distintos ángulos, el robot puede moverse en <strong>cualquier dirección sin girar primero</strong>, y además girar al mismo tiempo.</p>
 <p>La mayoría de los robots rivales en VSSS son <strong>diferenciales</strong>: dos ruedas normales, una de cada lado, como un carrito. Solo avanzan hacia su frente (o hacia atrás) y giran; para ir hacia un lado, primero tienen que girar. El simulador permite que cada equipo sea de un tipo o del otro.</p>
 <figure>
-<svg viewBox="0 0 680 400" role="img" aria-label="Robot omni visto desde arriba con ruedas en 60, 180 y 300 grados y sus direcciones de empuje">
+<svg viewBox="0 0 680 410" role="img" aria-label="Robot omni en T visto desde arriba: ruedas en 90, 180 y 270 grados, sus direcciones de empuje y dos bolitas de apoyo al frente">
   <defs>
     <marker id="arrK2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--svg-stroke)"/></marker>
     <marker id="arrB2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--svg-blue)"/></marker>
@@ -455,23 +455,28 @@ python scripts/view_match.py --help              <span class="c"># todas las opc
   <line x1="320" y1="200" x2="500" y2="200" class="stroke" stroke-width="2" marker-end="url(#arrK2)"/>
   <text x="508" y="196" font-size="16" font-style="italic">frente del robot</text>
   <text x="508" y="216" font-size="14" class="muted">(x local)</text>
-  <g transform="rotate(-60 382 93.6)"><rect x="372" y="63.6" width="20" height="60" rx="4" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/></g>
-  <line x1="320" y1="200" x2="382" y2="93.6" class="stroke" stroke-dasharray="3 3"/>
-  <line x1="382" y1="93.6" x2="330" y2="63.6" style="stroke:var(--svg-blue)" stroke-width="3" marker-end="url(#arrB2)"/>
-  <text x="392" y="88" font-size="16">rueda 0 · 60°</text>
-  <path d="M360,200 A40,40 0 0,0 340,165.4" class="stroke"/>
-  <text x="362" y="180" font-size="14" font-style="italic">a</text>
+  <rect x="290" y="66" width="60" height="20" rx="4" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/>
+  <line x1="320" y1="200" x2="320" y2="86" class="stroke" stroke-dasharray="3 3"/>
+  <line x1="320" y1="76" x2="258" y2="76" style="stroke:var(--svg-blue)" stroke-width="3" marker-end="url(#arrB2)"/>
+  <text x="360" y="56" font-size="16">rueda 0 · 90° (izquierda)</text>
+  <path d="M360,200 A40,40 0 0,0 320,160" class="stroke"/>
+  <text x="352" y="172" font-size="14" font-style="italic">a</text>
   <rect x="186" y="170" width="20" height="60" rx="4" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/>
-  <line x1="320" y1="200" x2="196" y2="200" class="stroke" stroke-dasharray="3 3"/>
+  <line x1="320" y1="200" x2="206" y2="200" class="stroke" stroke-dasharray="3 3"/>
   <line x1="196" y1="200" x2="196" y2="258" style="stroke:var(--svg-blue)" stroke-width="3" marker-end="url(#arrB2)"/>
-  <text x="50" y="196" font-size="16">rueda 1 · 180°</text>
-  <g transform="rotate(60 382 306.4)"><rect x="372" y="276.4" width="20" height="60" rx="4" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/></g>
-  <line x1="320" y1="200" x2="382" y2="306.4" class="stroke" stroke-dasharray="3 3"/>
-  <line x1="382" y1="306.4" x2="432" y2="277.4" style="stroke:var(--svg-blue)" stroke-width="3" marker-end="url(#arrB2)"/>
-  <text x="392" y="336" font-size="16">rueda 2 · 300°</text>
-  <text x="40" y="378" font-size="14" style="fill:var(--svg-blue)">→ flechas azules: hacia dónde empuja cada rueda cuando gira con velocidad positiva</text>
+  <text x="50" y="192" font-size="16">rueda 1 · 180°</text>
+  <text x="50" y="212" font-size="16">(atrás)</text>
+  <rect x="290" y="314" width="60" height="20" rx="4" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/>
+  <line x1="320" y1="200" x2="320" y2="314" class="stroke" stroke-dasharray="3 3"/>
+  <line x1="320" y1="324" x2="382" y2="324" style="stroke:var(--svg-blue)" stroke-width="3" marker-end="url(#arrB2)"/>
+  <text x="360" y="356" font-size="16">rueda 2 · 270° (derecha)</text>
+  <circle cx="426" cy="94" r="6" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/>
+  <circle cx="426" cy="306" r="6" style="fill:var(--svg-fill);stroke:var(--svg-stroke)" stroke-width="2"/>
+  <text x="448" y="98" font-size="14" class="muted">bolita de apoyo</text>
+  <text x="448" y="310" font-size="14" class="muted">bolita de apoyo</text>
+  <text x="40" y="392" font-size="14" style="fill:var(--svg-blue)">→ flechas azules: hacia dónde empuja cada rueda cuando gira con velocidad positiva</text>
 </svg>
-<figcaption>El robot omni simulado visto desde arriba (proporciones exageradas). Las ruedas están a 60°, 180° y 300° del frente, a 3.875 cm del centro.</figcaption>
+<figcaption>El robot omni simulado visto desde arriba (proporciones exageradas). Configuración en T: ruedas a 90°, 180° y 270° del frente, a 3.875 cm del centro, y dos bolitas de apoyo en las esquinas delanteras.</figcaption>
 </figure>
 
 <h4>Cómo se simula una rueda omni</h4>
@@ -482,12 +487,20 @@ python scripts/view_match.py --help              <span class="c"># todas las opc
 <div class="eq"><span class="math">velocidad del borde de la rueda = L·ω − v<sub>x</sub>·sen(a) + v<sub>y</sub>·cos(a)</span><br><span class="math">velocidad de la rueda (rad/s) = velocidad del borde ÷ r</span></div>
 <p>donde <span class="math">L</span> = 0.03875 m es la distancia del centro del robot a la rueda y <span class="math">r</span> = 0.026 m es el radio de la rueda. La explicación detallada de por qué funciona está en la primera pregunta de <a href="#f-robot">robot.py</a>. Con números:</p>
 <div class="table-wrap"><table>
-<tr><th>Movimiento deseado</th><th>rueda 0 (60°)</th><th>rueda 1 (180°)</th><th>rueda 2 (300°)</th></tr>
-<tr><td>Adelante a 0.5 m/s</td><td>−16.7 rad/s</td><td>0</td><td>+16.7 rad/s</td></tr>
-<tr><td>A la izquierda a 0.5 m/s</td><td>+9.6</td><td>−19.2</td><td>+9.6</td></tr>
+<tr><th>Movimiento deseado</th><th>rueda 0 (90°)</th><th>rueda 1 (180°)</th><th>rueda 2 (270°)</th></tr>
+<tr><td>Adelante a 0.5 m/s</td><td>−19.2 rad/s</td><td>0</td><td>+19.2 rad/s</td></tr>
+<tr><td>A la izquierda a 0.5 m/s</td><td>0</td><td>−19.2</td><td>0</td></tr>
 <tr><td>Girar a 2 rad/s</td><td>+3.0</td><td>+3.0</td><td>+3.0</td></tr>
 </table></div>
-<p>Observaciones útiles: para ir hacia adelante la rueda trasera no gira; para ir de lado, la rueda trasera trabaja el doble que las otras, así que el robot es algo más rápido hacia el frente (≈1.38 m/s como máximo) que de lado (≈1.20 m/s); para girar, las tres ruedas giran igual.</p>
+<p>Observaciones útiles: para ir hacia adelante solo trabajan las dos ruedas laterales y la trasera no gira; para ir de lado solo trabaja la rueda trasera; para girar, las tres ruedas giran igual. Según la fórmula, el robot puede llegar a ≈1.20 m/s tanto hacia el frente como de lado, pero de lado la física lo limita mucho más (siguiente apartado).</p>
+
+<h4 id="robot-t">La configuración en T y sus consecuencias</h4>
+<p>Con las ruedas en 90°, 180° y 270°, las dos ruedas laterales quedan una frente a la otra, sobre una línea que pasa por el centro del robot, y la tercera queda atrás. Al frente no hay ninguna rueda, lo que deja espacio para la pelota. Esto tiene dos consecuencias físicas importantes, que también aplican al robot real:</p>
+<ul>
+  <li><strong>Sin apoyo al frente, el robot se vuelca.</strong> El peso del robot cae casi encima de la línea entre las ruedas laterales. Al frenar, la inercia lo inclina hacia adelante y, si nada lo detiene, se voltea. En la simulación, sin apoyo, el robot se volcó 47 veces en 30 jugadas. Por eso el robot simulado lleva <strong>dos bolitas de apoyo</strong> en las esquinas delanteras, 1 mm sobre el piso y sin fricción: no tocan el piso mientras el robot va derecho, y lo atrapan en cuanto empieza a inclinarse. El robot real necesita algo equivalente (una bolita loca o un patín al frente).</li>
+  <li><strong>De lado, el robot es débil.</strong> Solo la rueda trasera empuja hacia los lados, y como el peso está casi encima de las ruedas laterales, la trasera carga apenas ≈8 % del peso del robot. Con tan poco peso encima, la rueda patina: en la simulación, el robot de lado apenas pasa de ≈0.25 m/s, mientras que hacia el frente alcanza sin problema la velocidad pedida. En el robot real esto depende de dónde quede el peso (batería, tarjetas): entre más atrás esté el centro de masa, más agarre tendrá la rueda trasera. La simulación supone el peso centrado.</li>
+</ul>
+<p>Para las estrategias, la conclusión práctica es: <strong>conviene moverse principalmente hacia el frente</strong> (o en diagonal) y usar el movimiento lateral solo para correcciones cortas.</p>
 <p>Para el robot <strong>diferencial</strong> la cinemática es más simple: <span class="math">rueda izquierda = (v − ω·L) ÷ r</span> y <span class="math">rueda derecha = (v + ω·L) ÷ r</span>, donde <span class="math">v</span> es la velocidad hacia el frente.</p>
 
 <h3 id="python">Python que aparece en el código</h3>
@@ -635,7 +648,7 @@ packages = ["team_vsss", "team_vsss.strategies"]</code></pre>
 CENTRAL_DIST_WHEEL = 0.0375 + 0.0025 / 2   <span class="c"># distancia centro-rueda [m]</span>
 MAX_RPM = 440                              <span class="c"># revoluciones por minuto máximas del motor</span>
 MAX_W_WHEEL = MAX_RPM * 2 * math.pi / 60   <span class="c"># lo mismo en rad/s (~46)</span>
-ANGLES_OMNI = (60, 180, 300)               <span class="c"># ángulos de las 3 ruedas, desde el frente</span></code></pre>
+ANGLES_OMNI = (90, 180, 270)               <span class="c"># ángulos de las 3 ruedas (en T), desde el frente</span></code></pre>
 <div class="callout warn"><span class="lbl">Cuidado · Estas medidas existen dos veces</span>
 <p>Las mismas medidas están en el C++ de rSim (<code>vssconfig.h</code>). Python no las lee de ahí: están copiadas. Si se cambia una medida en rSim, hay que cambiarla también aquí y en <code>scripts/check_omni.py</code> (ver <a href="#rsim-ejemplo">el ejemplo del capítulo 5</a>).</p>
 </div>
@@ -662,7 +675,8 @@ ANGLES_OMNI = (60, 180, 300)               <span class="c"># ángulos de las 3 r
 <div class="question" id="q-robot-angles">
   <div class="qhead">Are these angles the same as in our real robot? <span class="where">robot.py · línea 23</span></div>
   <details><summary>Ver respuesta</summary>
-  <p>El código no puede saberlo: los ángulos <strong>60°, 180° y 300°</strong> son una disposición común para robots omni de tres ruedas (una rueda atrás y dos adelante, separadas 120° entre sí, dejando el frente libre para la pelota). Hay que <strong>confirmarlos con el diseño mecánico</strong> del robot real (su CAD).</p>
+  <p>Sí: el robot real usa una <strong>configuración en T</strong>, con ruedas en <strong>90° (izquierda), 180° (atrás) y 270° (derecha)</strong>, y la simulación usa esos mismos ángulos. Antes se usaban 60°, 180° y 300° (tres ruedas separadas 120°), una disposición común que se cambió cuando el diseño mecánico definió la T. Las consecuencias de ese cambio están en <a href="#robot-t">la configuración en T</a>.</p>
+  <p>El código no puede comprobarlo solo: cada vez que cambie el diseño mecánico (su CAD), hay que revisar que estos ángulos sigan coincidiendo.</p>
   <p>Si son distintos, hay que cambiarlos en tres lugares: en rSim (<code>OmniWheel0Angle</code>, <code>OmniWheel1Angle</code> y <code>OmniWheel2Angle</code> en <code>vssconfig.h</code>, y recompilar), aquí (<code>ANGLES_OMNI</code>) y en <code>scripts/check_omni.py</code> (<code>ANGLES</code>). Importa también el <strong>orden</strong>: la rueda 0 del simulador debe corresponder al motor 0 del robot real, para que el control del robot pueda usar exactamente estas fórmulas.</p>
   </details>
 </div>
@@ -678,7 +692,7 @@ ANGLES_OMNI = (60, 180, 300)               <span class="c"># ángulos de las 3 r
     <li><strong>Sumar.</strong> Los dos efectos se suman: el resultado <code>v_wheel</code> es la velocidad que debe tener el borde de la rueda, en m/s.</li>
     <li><strong>A rad/s.</strong> En la línea siguiente se divide entre el radio de la rueda: <span class="math">ω<sub>rueda</sub> = v ÷ r</span>.</li>
   </ol>
-  <p>Ejemplo: para ir adelante a 0.5 m/s (<span class="math">v<sub>x</sub></span> = 0.5, lo demás 0), la rueda de 60° da <span class="math">−0.5 × sen 60° = −0.433</span> m/s → −16.7 rad/s; la de 180°, <span class="math">−0.5 × sen 180° = 0</span>; la de 300°, +16.7 rad/s. Es la tabla del capítulo 3.</p>
+  <p>Ejemplo: para ir adelante a 0.5 m/s (<span class="math">v<sub>x</sub></span> = 0.5, lo demás 0), la rueda de 90° da <span class="math">−0.5 × sen 90° = −0.5</span> m/s → −19.2 rad/s; la de 180°, <span class="math">−0.5 × sen 180° = 0</span>; la de 270°, <span class="math">−0.5 × sen 270° = +0.5</span> m/s → +19.2 rad/s. Es la tabla del capítulo 3.</p>
   </details>
 </div>
 
@@ -734,9 +748,11 @@ for w in wheels:
   <ul>
     <li>Un robot omnidireccional de 3 ruedas, con ángulos y fricción lateral configurables (<code>vssconfig.h</code>).</li>
     <li>La opción de que cada equipo sea omni o diferencial (<code>vssrobot.cpp</code>, <code>vssworld.cpp</code>).</li>
+    <li>La configuración en T (90°, 180°, 270°) y dos bolitas de apoyo delanteras sin fricción para que el robot omni no se vuelque (<code>vssconfig.h</code>, <code>vssrobot.cpp</code>, <code>vssworld.cpp</code>).</li>
     <li>Fricción lateral baja para las ruedas omni, que es lo que imita los rodillos.</li>
     <li>Los parámetros <code>omni_blue</code> y <code>omni_yellow</code> en Python, que valen <code>False</code> si no se dan, para no romper lo que ya existía (<code>robosim_py.cpp</code>).</li>
     <li>Una versión más nueva de pybind11 (la herramienta que conecta C++ con Python), necesaria para compilar con Python 3.12.</li>
+    <li>Un <code>#include &lt;cstdint&gt;</code> en <code>vssworld.cpp</code> y <code>sslworld.cpp</code>, necesario para compilar con GCC 15 (el compilador de Ubuntu 26.04).</li>
   </ul>
   <p>El capítulo 5 explica esos archivos.</p>
   </details>
@@ -1141,7 +1157,7 @@ forward, facing +y       did: dx=+0.00 dy=+0.44 turn=  +0.0°   expected: dx=+0.
 <tr><td><code>WheelMotorMaxRPM</code></td><td>440</td><td>Velocidad máxima de los motores (revoluciones por minuto).</td></tr>
 <tr><td><code>WheelMotorMaxTorque</code></td><td>0.0725</td><td>Torque máximo de los motores (N·m): qué tan rápido aceleran.</td></tr>
 <tr><td><code>WheelTangentFriction</code></td><td>0.8</td><td>Agarre en la dirección de rodado.</td></tr>
-<tr><td><code>OmniWheel0Angle</code> … <code>OmniWheel2Angle</code></td><td>60, 180, 300</td><td>Ángulos de las ruedas omni (grados desde el frente).</td></tr>
+<tr><td><code>OmniWheel0Angle</code> … <code>OmniWheel2Angle</code></td><td>90, 180, 270</td><td>Ángulos de las ruedas omni (grados desde el frente): configuración en T.</td></tr>
 <tr><td><code>OmniWheelPerpendicularFriction</code></td><td>0.05</td><td>Agarre lateral de las ruedas omni (casi nada: imita los rodillos).</td></tr>
 </table></div>
 <p>Estos valores son los del robot de ejemplo de rSim, no los del robot del equipo. Cuando el robot real exista, conviene medirlo (con regla, báscula y hojas de datos de los motores) y actualizar estos números.</p>
@@ -1235,6 +1251,9 @@ git push origin v1.3.1</code></pre>
 
 <h3 id="rsim-ejemplo">Ejemplo completo: cambiar los ángulos de las ruedas</h3>
 <p>Supongamos que el diseño mecánico coloca las ruedas en 45°, 180° y 315°.</p>
+<div class="callout note"><span class="lbl">Nota · No siempre basta con los ángulos</span>
+<p>Un cambio de ángulos puede cambiar también cómo se reparte el peso. Al pasar a la configuración en T, el robot quedó sin apoyo al frente y se volcaba al frenar; hubo que agregar bolitas de apoyo en <code>vssrobot.cpp</code> (ver <a href="#robot-t">la configuración en T</a>). Después de cualquier cambio de geometría conviene correr partidos completos y buscar en la salida la palabra <code>turnover</code>: es el aviso de rSim de que un robot se volteó.</p>
+</div>
 <ol class="steps">
   <li><strong>En rSim</strong> (rama nueva), editar <code>src/robosim/vssconfig.h</code>, dentro de la clase <code>Robot</code>:
 <pre><code>int OmniWheel0Angle = <span class="hl">45</span>;
@@ -1292,6 +1311,7 @@ git push -u origin nombre-del-cambio       <span class="c"># 5. subir la rama y 
 <tr><td><code>error: externally-managed-environment</code></td><td><code>pip</code> se usó fuera del entorno virtual.</td><td>Activar el <code>.venv</code> primero.</td></tr>
 <tr><td><code>permission denied: ./install.sh</code></td><td>El archivo perdió el permiso de ejecución.</td><td><code>bash install.sh</code>, o <code>chmod +x install.sh</code>.</td></tr>
 <tr><td><code>No se ha podido localizar el paquete python3.12</code> (<code>Unable to locate package python3.12</code>)</td><td>Versión de Ubuntu más nueva que 24.04 con una copia vieja de <code>install.sh</code>.</td><td>Actualizar el repositorio (<code>git pull</code>) y volver a correr <code>./install.sh</code>: la versión actual descarga Python 3.12 con uv.</td></tr>
+<tr><td><code>error: ‘uint32_t’ was not declared in this scope</code> al compilar rSim</td><td>Compilador GCC 15 o más nuevo (Ubuntu 26.04) con una versión del fork anterior a <code>v1.3.1</code>.</td><td>Volver a correr <code>./install.sh</code>: descarga la versión más reciente del fork, que ya incluye la corrección.</td></tr>
 <tr><td><code>/usr/bin/env: 'bash\r'</code></td><td>El script tiene finales de línea de Windows (se clonó en Windows, no en WSL).</td><td>Clonar el repositorio dentro de Ubuntu (WSL), en <code>~</code>.</td></tr>
 <tr><td><code>Repository not found</code>, o git pide contraseña</td><td>Sin acceso a la organización o sin autenticarse.</td><td>Aceptar la invitación de GitHub; <code>gh auth login</code>.</td></tr>
 <tr><td><code>rSim was installed as version 0.1.devN</code></td><td>El fork no tiene etiquetas de versión.</td><td>Crear una etiqueta en el fork (<a href="#rsim-flujo">paso 7</a>) y volver a correr <code>install.sh</code>.</td></tr>

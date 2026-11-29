@@ -21,7 +21,7 @@ MAX_W_WHEEL = MAX_RPM * 2 * math.pi / 60  # max wheel speed [rad/s] (~46)
 
 # --- Omnidirectional robot ---
 # Are these angles the same as in our real robot?
-ANGLES_OMNI = (60, 180, 300)  # OmniWheel0/1/2Angle, degrees from the front
+ANGLES_OMNI = (90, 180, 270)  # OmniWheel0/1/2Angle, degrees from the front (T layout)
 
 
 def omni_wheels(vx, vy, w):

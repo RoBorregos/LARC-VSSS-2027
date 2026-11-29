@@ -7,7 +7,7 @@ import math
 
 import robosim
 
-ANGLES = [60, 180, 300]        # must match OmniWheel*Angle in vssconfig.h
+ANGLES = [90, 180, 270]        # must match OmniWheel*Angle in vssconfig.h
 L = 0.0375 + 0.0025 / 2        # distance center -> wheel
 R = 0.026                      # wheel radius
 DT = 0.025                     # 25 ms per step
@@ -43,3 +43,5 @@ check("sideways (left)", 0.0, 0.5, 0.0)
 check("turn in place", 0.0, 0.0, 2.0, steps=20)
 check("forward, facing +y", 0.5, 0.0, 0.0, theta0=90)
 print("\nDifferences of 1-2 cm or a few degrees are normal (motors take time to reach speed).")
+print("T layout: 'sideways' falls short on purpose. Only the rear wheel pushes sideways and,\n"
+      "with the weight centered, it carries ~8% of the robot's weight, so it slips.")
