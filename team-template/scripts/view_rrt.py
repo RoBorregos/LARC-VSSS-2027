@@ -5,6 +5,7 @@
     python scripts/view_rrt.py --scenario wall    # ball against a wall: rrt gets stuck...
     python scripts/view_rrt.py --scenario wall --blue rrt_recover   # ...rrt_recover doesn't
     python scripts/view_rrt.py --save rrt.png --steps 15   # no window: save one frame
+    python scripts/view_rrt.py --markers colors   # color patches instead of ArUco (M key switches)
 """
 import argparse
 
@@ -83,12 +84,14 @@ ap.add_argument("--scenario", default="behind", choices=["behind", "wall"], help
 ap.add_argument("--duration", type=float, default=60)
 ap.add_argument("--save", help="no window: save a frame to this file")
 ap.add_argument("--steps", type=int, default=15, help="with --save: how many steps to simulate first")
+ap.add_argument("--markers", default="aruco", choices=["aruco", "colors"],
+                help="how the robots' tops are drawn (press M in the window to switch)")
 args = ap.parse_args()
 
 blue = PLANNERS[args.blue]()
 yellow = STRATEGIES[args.yellow]()
 env = MatchWithRRTDrawing(blue, scenario=args.scenario, duration_s=args.duration,
-                          render_mode="rgb_array" if args.save else "human")
+                          markers=args.markers, render_mode="rgb_array" if args.save else "human")
 env.reset()
 time_over, step = False, 0
 try:

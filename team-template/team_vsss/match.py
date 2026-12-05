@@ -11,9 +11,12 @@ import math
 
 import pygame
 from rsoccer_gym.Entities import Ball, Frame, Robot
+from rsoccer_gym.Render import COLORS, VSSRobot
+from rsoccer_gym.Render import Ball as BallDrawing
 from rsoccer_gym.vss.vss_gym_base import VSSBaseEnv
 
 from . import robot as rb
+from .render import draw_aruco_robot
 from .simulator import RSimVSSMixed
 from .world import build_world, command_to_field
 
@@ -25,7 +28,7 @@ class MatchVSS(VSSBaseEnv):
     metadata = {**VSSBaseEnv.metadata, "render_fps": 40}
 
     def __init__(self, n_blue=3, n_yellow=3, omni_blue=True, omni_yellow=False,
-                 duration_s=300, max_accel=3.0, render_mode=None):
+                 duration_s=300, max_accel=3.0, render_mode=None, markers="aruco"):
         super().__init__(field_type=0, n_robots_blue=n_blue, n_robots_yellow=n_yellow,
                          time_step=0.025, render_mode=render_mode)
 
@@ -47,6 +50,11 @@ class MatchVSS(VSSBaseEnv):
         # What is a dictionary, and why is its key a pair (team, id)?
         self._prev_vel = {}             # (team, id) -> (vx, vy) of the previous step
         self._ball_ref = None           # (x, y, step): last time the ball moved
+        # How the robots' tops are drawn: "aruco" (LARC 2026 rules) or "colors"
+        # (rSoccer's color patches). The M key switches it during the match.
+        if markers not in ("aruco", "colors"):
+            raise ValueError(f"markers must be 'aruco' or 'colors', not {markers!r}")
+        self.markers = markers
 
     # ---------- used by the strategies ----------
     def world(self, team):
@@ -148,7 +156,12 @@ class MatchVSS(VSSBaseEnv):
         return new
 
     def _render(self):
-        super()._render()     # field, robots and ball (rSoccer)
+        if self.render_mode == "human":
+            # Only key presses: rSoccer keeps the other events moving with pump().
+            for event in pygame.event.get(pygame.KEYDOWN):
+                if event.key == pygame.K_m:
+                    self.markers = "colors" if self.markers == "aruco" else "aruco"
+        self._draw_field_robots_ball()
         # rSoccer draws +y DOWNWARDS (in pygame, the screen's y grows downwards).
         # We flip the image so it matches the simulator: +y up, counterclockwise
         # turns look counterclockwise. The scoreboard is drawn afterwards so it
@@ -162,3 +175,27 @@ class MatchVSS(VSSBaseEnv):
         # What do // and % compute here?
         text = f"Blue {self.goals['blue']} - {self.goals['yellow']} Yellow    {t // 60}:{t % 60:02d}"
         self.window_surface.blit(font.render(text, True, (255, 255, 255)), (12, 10))
+        hint = font.render(f"[M] {'ArUco' if self.markers == 'aruco' else 'Colores'}",
+                           True, (255, 255, 255))
+        self.window_surface.blit(hint, (self.window_size[0] - hint.get_width() - 12, 10))
+
+    def _draw_field_robots_ball(self):
+        """Same as VSSBaseEnv._render (rSoccer), but robots can wear ArUco markers."""
+        r = self.field_renderer
+
+        def to_px(x, y):
+            return int(x * r.scale + r.center_x), int(y * r.scale + r.center_y)
+
+        r.draw(self.window_surface)
+        size_px = int(VSSRobot.size * r.scale)     # body of the simulated robot
+        for team, robots in (("blue", self.frame.robots_blue),
+                             ("yellow", self.frame.robots_yellow)):
+            for robot in robots.values():
+                x, y = to_px(robot.x, robot.y)
+                if self.markers == "aruco":
+                    draw_aruco_robot(self.window_surface, x, y, robot.theta,
+                                     team, robot.id, size_px)
+                else:
+                    VSSRobot(x, y, robot.theta, r.scale, robot.id,
+                             COLORS[team.upper()]).draw(self.window_surface)
+        BallDrawing(*to_px(self.frame.ball.x, self.frame.ball.y), r.scale).draw(self.window_surface)

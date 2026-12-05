@@ -275,7 +275,7 @@ dl.gloss dd { margin: 0.1rem 0 0 1.2rem; }
 
 <figure>
 <img src="img/match.png" alt="Captura de un partido: cancha verde, tres robots azules a la izquierda, tres amarillos a la derecha, la pelota naranja y el marcador arriba a la izquierda">
-<figcaption>La ventana del simulador. El frente de cada robot es el lado de su color de identificación (verde = robot 0, morado = 1, rojo = 2); el lado azul o amarillo es la espalda.</figcaption>
+<figcaption>La ventana del simulador con <code>--markers colors</code>: el frente de cada robot es el lado de su color de identificación (verde = robot 0, morado = 1, rojo = 2); el lado azul o amarillo es la espalda. Por defecto los robots llevan el ArUco del reglamento LARC VSSS 2026 (azul: IDs 256, 272, 273; amarillo: 955, 771, 939); el borde superior del ArUco, marcado con un triángulo blanco, es el frente. La tecla <kbd>M</kbd> cambia entre ArUco y colores.</figcaption>
 </figure>
 </section>
 
@@ -382,6 +382,7 @@ python scripts/view_match.py --help              <span class="c"># todas las opc
 <tr><td><code>--yellow-omni</code></td><td>El equipo amarillo usa robots omni (por defecto son de 2 ruedas, como la mayoría de los rivales en VSSS).</td></tr>
 <tr><td><code>--duration S</code></td><td>Duración del partido en segundos (por defecto 300).</td></tr>
 <tr><td><code>--no-window</code></td><td>No dibuja: simula lo más rápido posible y solo imprime el marcador.</td></tr>
+<tr><td><code>--markers aruco|colors</code></td><td>Cómo se dibuja la tapa de los robots: ArUco como en el reglamento (por defecto) o los parches de color de rSoccer. Durante el partido, la tecla <kbd>M</kbd> alterna entre los dos.</td></tr>
 </table></div>
 <p><strong>Qué se debe ver:</strong> una ventana con la cancha (en macOS a veces queda detrás de otras ventanas; buscarla en el Dock) y, en la terminal, una línea por cada jugada terminada, por ejemplo <code>goal_blue  -&gt;  {'blue': 1, 'yellow': 0}</code>. Con <code>--yellow still</code>, el equipo azul anota unos 28 goles por minuto. Sin opciones juegan dos estrategias iguales que se traban: aparece <code>ball_stuck</code> y el marcador queda 0-0. Eso es normal (se explica en <a href="#f-match">match.py</a>). Para terminar: cerrar con <kbd>Ctrl</kbd>+<kbd>C</kbd> en la terminal.</p>
 

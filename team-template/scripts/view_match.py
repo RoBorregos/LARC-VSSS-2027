@@ -7,6 +7,7 @@ Examples:
     python scripts/view_match.py --no-window --duration 120   # fast, scoreboard only
     python scripts/view_match.py --blue rrt --show-rrt        # draw the RRT tree and path
     python scripts/view_match.py --blue rrt --yellow rrt --show-rrt yellow   # only yellow's
+    python scripts/view_match.py --markers colors     # color patches instead of ArUco (M key switches)
 """
 # What is argparse for?
 import argparse
@@ -65,6 +66,8 @@ p.add_argument("--duration", type=float, default=300, help="match seconds")
 p.add_argument("--no-window", action="store_true", help="doesn't draw; runs as fast as possible")
 p.add_argument("--show-rrt", nargs="?", const="both", choices=["blue", "yellow", "both"],
                help="draw the RRT tree, obstacles and path of this team (default: both)")
+p.add_argument("--markers", default="aruco", choices=["aruco", "colors"],
+               help="how the robots' tops are drawn (press M in the window to switch)")
 args = p.parse_args()
 if args.show_rrt and args.no_window:
     p.error("--show-rrt needs a window (don't use it with --no-window)")
@@ -72,7 +75,7 @@ if args.show_rrt and args.no_window:
 blue = STRATEGIES[args.blue]()
 yellow = STRATEGIES[args.yellow]()
 match_args = dict(omni_blue=not args.blue_differential, omni_yellow=args.yellow_omni,
-                  duration_s=args.duration,
+                  duration_s=args.duration, markers=args.markers,
                   render_mode=None if args.no_window else "human")
 if args.show_rrt:
     teams = {"blue": blue, "yellow": yellow}
