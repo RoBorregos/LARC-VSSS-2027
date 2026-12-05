@@ -67,12 +67,16 @@ def dibujar(frame, deteccion, fuente, texto):
 def main():
     config = cargar_config()
     cap = cv.VideoCapture(config['camera_id'])
+    cap.set(cv.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv.CAP_PROP_FRAME_HEIGHT, 480)
+    
     if not cap.isOpened():
         raise RuntimeError(f"No se pudo abrir la cámara {config['camera_id']}")
 
     detectar_marcadores = _crear_detector_aruco()
 
-    cv.namedWindow(VENTANA)
+    cv.namedWindow(VENTANA, cv.WINDOW_NORMAL)
+    cv.namedWindow(VENTANA_MASCARA, cv.WINDOW_NORMAL)
     crear_trackbars(config)
 
     try:
