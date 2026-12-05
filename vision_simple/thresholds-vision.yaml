@@ -1,0 +1,10 @@
+camera_id: 2
+hmin: 105
+hmax: 179
+smin: 120
+smax: 255
+vmin: 120
+vmax: 255
+area_min: 500
+circularidad_min: 0.8
+label: hola
