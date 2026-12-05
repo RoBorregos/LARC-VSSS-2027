@@ -17,6 +17,8 @@ dependencies = [
     "gymnasium>=1.0",
     "pygame>=2.6",
     "numpy",
+    # Vision demo (scripts/view_vision.py). Since 4.7 it includes cv2.aruco.
+    "opencv-python>=4.7",
 ]
 
 [tool.setuptools]
