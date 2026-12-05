@@ -7,6 +7,7 @@ OpenCV window.
 
     python scripts/view_vision.py
     python scripts/view_vision.py --yellow still --duration 30
+    python scripts/view_vision.py --yellow-omni --blue-differential
     python scripts/view_vision.py --dict 5x5_1000          # the dictionary Aruco.py uses today
     python scripts/view_vision.py --save vision.png --steps 20   # no window: save one frame
 
@@ -89,6 +90,8 @@ def put_status(frame, found, expected, ball):
 p = argparse.ArgumentParser()
 p.add_argument("--blue", default="basic", choices=STRATEGIES)
 p.add_argument("--yellow", default="basic", choices=STRATEGIES)
+p.add_argument("--blue-differential", action="store_true", help="blue robots with 2 wheels")
+p.add_argument("--yellow-omni", action="store_true", help="yellow robots with 3 omni wheels")
 p.add_argument("--duration", type=float, default=300, help="match seconds")
 p.add_argument("--dict", default="original", choices=DICTIONARIES,
                help="ArUco dictionary for detection (the rules use 'original')")
@@ -100,7 +103,8 @@ args = p.parse_args()
 
 blue = STRATEGIES[args.blue]()
 yellow = STRATEGIES[args.yellow]()
-env = MatchVSS(duration_s=args.duration, render_mode="rgb_array", markers=args.markers)
+env = MatchVSS(omni_blue=not args.blue_differential, omni_yellow=args.yellow_omni,
+               duration_s=args.duration, render_mode="rgb_array", markers=args.markers)
 detector = cv.aruco.ArucoDetector(cv.aruco.getPredefinedDictionary(DICTIONARIES[args.dict]),
                                   cv.aruco.DetectorParameters())
 expected = set(ARUCO_IDS["blue"][:env.n_robots_blue] + ARUCO_IDS["yellow"][:env.n_robots_yellow])
