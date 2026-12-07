@@ -1,0 +1,13 @@
+{
+  "K": 0.0398771668846725,
+  "tau": 0.25514739357847305,
+  "theta": 0.042273157755438266,
+  "pwm_escalon": 150.0,
+  "r2": 0.9991059974922643,
+  "ppr": 294.0,
+  "csv_escalon": "/Users/doriandanielagonzalez/larc-vsss-2026/control_vsss2/test_pid_motor/tools/ejemplos/ejemplo_escalon.csv",
+  "actualizado": "2026-11-27T16:42:58",
+  "zona_muerta_pwm": 30.0,
+  "csv_zona": "/Users/doriandanielagonzalez/larc-vsss-2026/control_vsss2/test_pid_motor/tools/ejemplos/ejemplo_zona.csv",
+  "zona_sostiene_pwm": 28.0
+}
