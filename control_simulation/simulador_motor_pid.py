@@ -1,12 +1,11 @@
-"""MVP: simulación del PID de velocidad de una rueda del robot VSS (lazo cerrado).
+"""MVP: simulation of the speed PID of one wheel of the VSS robot (closed loop).
 
-El controlador es un port línea por línea de PID::compute / PID::reset
-(pid.cpp), así que lo que probamos aquí es literal el mismo algoritmo que corre
-en el Arduino cada 25 ms. La planta es un motor de primer orden con cosas
-opcionales para hacerlo más real: zona muerta, fricción de Coulomb, ruido y
-cuantización del encoder.
+The controller is a line-by-line port of PID::compute / PID::reset (pid.cpp),
+so what I test here is literally the same algorithm that runs on the Arduino
+every 25 ms. The plant is a first-order motor with optional extras to make it
+more realistic: dead zone, Coulomb friction, noise and encoder quantization.
 
-Output: tabla + métricas en consola y respuesta_pid.png al lado de este archivo.
+Output: table + metrics in the console and respuesta_pid.png next to this file.
 """
 
 import math
@@ -14,129 +13,129 @@ import os
 
 import matplotlib
 
-matplotlib.use("Agg")  # solo guardamos el PNG, no abre ventana
+matplotlib.use("Agg")  # I only save the PNG, no window opens
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Parámetros del sistema (lo básico)
-SAMPLE_TIME_MS = 25      # cada cuánto corre el lazo en el firmware
-MAX_PWM = 255.0          # tope de la salida del PID (max_output)
+# System parameters (the basics)
+SAMPLE_TIME_MS = 25      # how often the loop runs in the firmware
+MAX_PWM = 255.0          # cap on the PID output (max_output)
 
-# --- Datos del motor real (hoja de datos) ---------------------------------
+# --- Real motor data (datasheet) ------------------------------------------
 # E-S Motor 1220WG-N20VA-42-EN 6VB45 ("Micro DC Worm Gear Motor w/ Encoder
-# - 6V 530RPM"). Los valores de abajo son los del fabricante; lo marcado como
-# SUPUESTO hay que confirmarlo con los mentores o medirlo.
-MOTOR_RATED_V = 6.0          # voltaje nominal del motor (V)
-MOTOR_NO_LOAD_RPM = 530.0    # RPM sin carga en la rueda, a MOTOR_RATED_V
-GEAR_RATIO = 42              # reducción de la caja (1:42)
-ENCODER_PPR_MOTOR = 7        # pulsos por vuelta del EJE DEL MOTOR (antes de la caja)
-SUPPLY_V = 6.0               # SUPUESTO: voltaje que recibe el motor con PWM = 255
-ENCODER_EDGES = 1            # SUPUESTO: 1 = un canal, flanco de subida;
-                             #           2 = un canal, ambos flancos; 4 = cuadratura
+# - 6V 530RPM"). The values below are the manufacturer's; whatever is marked
+# ASSUMED has to be confirmed with the mentors or measured.
+MOTOR_RATED_V = 6.0          # motor's rated voltage (V)
+MOTOR_NO_LOAD_RPM = 530.0    # no-load RPM at the wheel, at MOTOR_RATED_V
+GEAR_RATIO = 42              # gearbox reduction (1:42)
+ENCODER_PPR_MOTOR = 7        # pulses per turn of the MOTOR SHAFT (before the gearbox)
+SUPPLY_V = 6.0               # ASSUMED: voltage the motor gets with PWM = 255
+ENCODER_EDGES = 1            # ASSUMED: 1 = one channel, rising edge;
+                             #          2 = one channel, both edges; 4 = quadrature
 
-# --- Paso 1: K (ganancia de la planta) ------------------------------------
-# Velocidad máxima de la rueda en RPS, corregida por el voltaje real:
-#   RPS_max = (RPM sin carga / 60) * (V_supply / V_nominal) = 530/60 * 1 = 8.83
-# K = cuántas RPS da cada unidad de PWM:
+# --- Step 1: K (plant gain) -----------------------------------------------
+# Maximum wheel speed in RPS, corrected for the real voltage:
+#   RPS_max = (no-load RPM / 60) * (V_supply / V_nominal) = 530/60 * 1 = 8.83
+# K = how many RPS each unit of PWM gives:
 #   K = RPS_max / 255 = 8.83 / 255 = 0.0346
 MAX_WHEEL_RPS = MOTOR_NO_LOAD_RPM / 60.0 * (SUPPLY_V / MOTOR_RATED_V)
 PLANT_GAIN = MAX_WHEEL_RPS / MAX_PWM
 
-# --- Paso 2: tau (qué tan "lento" es el motor) ----------------------------
-# NO viene en la hoja de datos. 0.25 s es un SUPUESTO razonable para un N20
-# con rueda y robot; pruebas_pid.py lo varía de 0.1 a 0.4 s. El valor real
-# sale de la prueba de escalón (63 % de la velocidad final = tau).
+# --- Step 2: tau (how "slow" the motor is) --------------------------------
+# It's NOT in the datasheet. 0.25 s is a reasonable ASSUMPTION for an N20
+# with wheel and robot; pruebas_pid.py sweeps it from 0.1 to 0.4 s. The real value
+# comes from the step test (63 % of the final speed = tau).
 PLANT_TAU = 0.25
 
-# --- Paso 3: resolución del encoder en la rueda ---------------------------
-#   pulsos por vuelta de la rueda = 7 * 42 * ENCODER_EDGES = 294 (con x1)
+# --- Step 3: encoder resolution at the wheel ------------------------------
+#   pulses per wheel turn = 7 * 42 * ENCODER_EDGES = 294 (with x1)
 WHEEL_PULSES_PER_REV = ENCODER_PPR_MOTOR * GEAR_RATIO * ENCODER_EDGES
 
-SETTLING_BAND = 0.02     # banda de establecimiento: ±2 % del escalón
-STEADY_WINDOW_S = 0.5    # ventana del final que usamos para el error en estado estable
-REQ_SETTLING_S = 2.0     # lo que tiene que cumplir el escenario 1
-REQ_OVERSHOOT_PCT = 10.0  # requisito del escenario 1
+SETTLING_BAND = 0.02     # settling band: ±2 % of the step
+STEADY_WINDOW_S = 0.5    # window at the end I use for the steady-state error
+REQ_SETTLING_S = 2.0     # what scenario 1 has to meet
+REQ_OVERSHOOT_PCT = 10.0  # scenario 1 requirement
 
-# --- Paso 4: Sintonía: PI con cancelación polo-cero (la parte de mate) ----
+# --- Step 4: Tuning: PI with pole-zero cancellation (the math part) -------
 
-# Planta:       P(s) = K / (tau*s + 1)            K = 0.0346 RPS/PWM, tau = 0.25 s
-# Controlador:  C(s) = Kp + Ki/s = Kp*(s + Ki/Kp)/s
+# Plant:        P(s) = K / (tau*s + 1)            K = 0.0346 RPS/PWM, tau = 0.25 s
+# Controller:   C(s) = Kp + Ki/s = Kp*(s + Ki/Kp)/s
 #
-# La idea: ponemos el cero del PI justo encima del polo de la planta
-# (Ki/Kp = 1/tau) y se cancelan. Lo que queda es L(s) = Kp*K/(tau*s), y el lazo
-# cerrado se vuelve de primer orden, tipo súper simple:
+# The idea: I put the PI's zero right on top of the plant's pole
+# (Ki/Kp = 1/tau) and they cancel out. What's left is L(s) = Kp*K/(tau*s), and the
+# closed loop turns into a first order, super simple:
 #
 #     T(s) = 1 / (tau_cl*s + 1),   tau_cl = tau / (Kp*K)
 #
-# Un primer orden no tiene sobrepaso (no se pasa del target, cero drama);
-# t_subida(10-90 %) = 2.2*tau_cl y t_establecimiento(2 %) = 3.9*tau_cl.
-# Elegimos tau_cl = 0.25 s y sale:
+# A first order has no overshoot (it doesn't go past the target, zero drama);
+# t_rise(10-90 %) = 2.2*tau_cl and t_settling(2 %) = 3.9*tau_cl.
+# I pick tau_cl = 0.25 s and get:
 #
 #     Kp = tau / (K*tau_cl) = 0.25 / (0.0346*0.25) = 28.9
 #     Ki = Kp / tau         = 28.9 / 0.25          = 115.5
-#     Kd = 0   (con una planta de primer orden el D solo amplifica el ruido del encoder)
+#     Kd = 0   (with a first-order plant the D only amplifies the encoder noise)
 #
-# Predicción: t_subida ~ 0.55 s, t_establecimiento ~ 1.0 s, sobrepaso 0 %.
-# Como Kp*K = 1, el PWM ideal queda constante (target/K = 173 para 6 RPS) y no
-# satura. Y no conviene hacerlo más rápido: el golpe inicial es Kp*target y ya
-# satura si Kp > 255/6 = 42.5 (para 6 RPS); además cada pulso del encoder mueve
-# el PWM Kp/(N*Ts). Más agresivo = más ruido en el PWM, no vale la pena.
-# (Ojo: los números de este comentario son para los datos de arriba; si cambias
-# SUPPLY_V o PLANT_TAU, el programa recalcula e imprime los valores nuevos.)
+# Prediction: t_rise ~ 0.55 s, t_settling ~ 1.0 s, overshoot 0 %.
+# Since Kp*K = 1, the ideal PWM stays constant (target/K = 173 for 6 RPS) and it
+# doesn't saturate. And it isn't worth making it faster: the initial kick is
+# Kp*target and it already saturates if Kp > 255/6 = 42.5 (for 6 RPS); also every
+# encoder pulse moves the PWM Kp/(N*Ts). More aggressive = more PWM noise, not worth it.
+# (Heads up: the numbers in this comment are for the data above; if you change
+# SUPPLY_V or PLANT_TAU, the program recomputes and prints the new values.)
 DESIRED_TAU_CL = 0.25
 
 
 def tune_pi_pole_cancellation(gain, tau, tau_cl):
-    """Te da (kp, ki, kd) del PI cuyo cero cancela el polo de K/(tau*s+1).
+    """Gives you (kp, ki, kd) of the PI whose zero cancels the pole of K/(tau*s+1).
 
-    kp = tau/(gain*tau_cl), ki = kp/tau, kd = 0. tau_cl es la constante de
-    tiempo que quieres en lazo cerrado (modelo continuo, no corrige por el
-    muestreo de 25 ms).
+    kp = tau/(gain*tau_cl), ki = kp/tau, kd = 0. tau_cl is the time constant
+    you want in closed loop (continuous model, it doesn't correct for the
+    25 ms sampling).
     """
     kp = tau / (gain * tau_cl)
     return kp, kp / tau, 0.0
 
 
 
-# Controlador (port de pid.h / pid.cpp, tal cual)
+# Controller (port of pid.h / pid.cpp, as is)
 PID_ACCEPT_POSITIVES_ONLY = True
 PID_ACCEPT_NEGATIVES_ONLY = False
 
 
 def _clamp(v, lo, hi):
-    """Igual que el clamp de pid.cpp, mismo orden de comparaciones."""
+    """Same as pid.cpp's clamp, same order of comparisons."""
     return lo if v < lo else (hi if hi < v else v)
 
 
 class PIDController:
-    """Port de PID::PidParameters + PID::compute + PID::reset (pid.cpp).
+    """Port of PID::PidParameters + PID::compute + PID::reset (pid.cpp).
 
-    Los atributos que se llaman igual que en el firmware (kp, ki, kd, max_output,
+    The attributes named like the firmware's (kp, ki, kd, max_output,
     min_output, error_threshold, integral_error, previous_error,
     last_iteration_ms, first_run, target, error, output, one_direction_only,
-    accept_type, reset_within_threshold) hacen lo mismo que en el struct de C++.
+    accept_type, reset_within_threshold) do the same as in the C++ struct.
 
-    Lo copié tal cual, con todo y sus efectos raros:
-      * first_run: no integra; la salida es kp*error recortada a
-        [-max_output, min_output] (sí, el límite de arriba es min_output, así
-        está en pid.cpp; con min_output = 0 un error positivo sale como 0).
-      * Integral: no acumula si |error| <= error_threshold, ni si la salida del
-        ciclo ANTERIOR estaba saturada y el error empuja hacia ese mismo lado.
-        Lo que ya se acumuló nunca se revierte.
-      * La derivada va sobre el error.
-      * min_output > 0: si |salida| < min_output, se fuerza a 0.
-      * reset_within_threshold: si |error| < error_threshold en UN solo ciclo
-        (no hay contador de ciclos), llama a reset(), que borra integral,
-        previous_error, error, target y también output (ese ciclo sale 0), y
-        deja first_run = True para el siguiente ciclo.
+    I copied it as is, quirks and all:
+      * first_run: it doesn't integrate; the output is kp*error clipped to
+        [-max_output, min_output] (yes, the upper limit is min_output, that's
+        how pid.cpp has it; with min_output = 0 a positive error comes out as 0).
+      * Integral: it doesn't accumulate if |error| <= error_threshold, or if the
+        PREVIOUS cycle's output was saturated and the error pushes the same way.
+        What was already accumulated is never undone.
+      * The derivative is on the error.
+      * min_output > 0: if |output| < min_output, it's forced to 0.
+      * reset_within_threshold: if |error| < error_threshold in ONE single cycle
+        (there's no cycle counter), it calls reset(), which clears the integral,
+        previous_error, error, target and also output (that cycle outputs 0), and
+        leaves first_run = True for the next cycle.
 
-    Hay dos banderas que NO existen en el firmware. Vienen apagadas para no
-    cambiar el algoritmo que estamos validando:
-      * derivative_on_measurement: D = -kd * d(medición)/dt en vez de
-        kd * d(error)/dt (así no hay patada derivativa cuando cambia el target).
-      * fix_first_run_clamp: usa max_output como límite de arriba en first_run.
+    There are two flags that DON'T exist in the firmware. They come off so they
+    don't change the algorithm we're validating:
+      * derivative_on_measurement: D = -kd * d(measurement)/dt instead of
+        kd * d(error)/dt (so there's no derivative kick when the target changes).
+      * fix_first_run_clamp: uses max_output as the upper limit in first_run.
 
-    p_term, i_term, d_term, was_reset y reset_count son solo para diagnóstico.
+    p_term, i_term, d_term, was_reset and reset_count are only for diagnostics.
     """
 
     def __init__(self, kp, ki, kd, max_output=0.0, min_output=0.0,
@@ -172,10 +171,10 @@ class PIDController:
         self.reset_count = 0
 
     def reset(self):
-        """Igual que PID::reset: deja el estado en cero y rearma first_run.
+        """Same as PID::reset: zeroes the state and re-arms first_run.
 
-        No toca ganancias ni límites. Ojo que también borra target y output,
-        igual que el firmware.
+        It doesn't touch gains or limits. Heads up: it also clears target and
+        output, just like the firmware.
         """
         self.integral_error = 0.0
         self.previous_error = 0.0
@@ -186,9 +185,9 @@ class PIDController:
         self.first_run = True
 
     def compute(self, current_time_ms):
-        """Igual que PID::compute. Lee self.error (lo pone quien llama) y
-        actualiza self.output. current_time_ms hace de millis().
-        Regresa self.output."""
+        """Same as PID::compute. It reads self.error (the caller sets it) and
+        updates self.output. current_time_ms plays the role of millis().
+        Returns self.output."""
         self.was_reset = False
         measurement = self.target - self.error
 
@@ -224,7 +223,7 @@ class PIDController:
             integrate = False
 
         if self.max_output > 0.0:
-            # Anti-windup: se fija en la salida del ciclo anterior.
+            # Anti-windup: it looks at the previous cycle's output.
             if ((self.output >= self.max_output and self.error > 0)
                     or (self.output <= -self.max_output and self.error < 0)):
                 integrate = False
@@ -268,37 +267,37 @@ class PIDController:
         return self.output
 
     def update(self, target, measurement, current_time_ms):
-        """Lo que asumo que hace el lazo del Arduino en cada ciclo: escribe
-        target y error = target - medición, llama a compute() y usa output como
-        PWM. (No vi el código que llama a PID::compute; si en el robot el target
-        se escribe una sola vez, reset() lo deja en 0, ojo con eso.)
+        """What I assume the Arduino loop does every cycle: it writes target and
+        error = target - measurement, calls compute() and uses output as the PWM.
+        (I didn't see the code that calls PID::compute; if the robot writes the
+        target only once, reset() leaves it at 0, watch out for that.)
         """
         self.target = target
         self.error = target - measurement
         return self.compute(current_time_ms)
 
 
-# Planta
+# Plant
 class MotorPlant:
-    """Motor + rueda como sistema de primer orden: tau * dv/dt = K*pwm - v.
+    """Motor + wheel as a first-order system: tau * dv/dt = K*pwm - v.
 
-    speed es la velocidad real (RPS) y position el ángulo acumulado (vueltas).
-    Los efectos son opcionales y cada uno se apaga con el valor que dice:
+    speed is the real speed (RPS) and position the accumulated angle (turns).
+    The effects are optional and each one turns off with the value it says:
 
-      * deadzone_pwm (0 = sin zona muerta): si |pwm| < deadzone_pwm el motor no
-        recibe empuje (pwm efectivo = 0). Si ya venía girando, frena por
-        inercia, no se para en seco.
-      * friction_pwm (0 = sin fricción): fricción de Coulomb en unidades de
-        PWM. Siempre se opone al giro con la misma magnitud y, en reposo, se
-        queda quieto mientras el empuje no la venza.
-      * pulses_per_rev (None = sin cuantización): el encoder cuenta pulsos
-        enteros; la medición es (pulsos de la última ventana) / (N * sample_time).
-        Sin cuantización mides la velocidad instantánea.
-      * noise_std (0 = sin ruido): desviación estándar (RPS) del ruido gaussiano
-        que se le suma a la medición.
+      * deadzone_pwm (0 = no dead zone): if |pwm| < deadzone_pwm the motor gets
+        no push (effective pwm = 0). If it was already spinning, it slows down
+        by inertia, it doesn't stop dead.
+      * friction_pwm (0 = no friction): Coulomb friction in PWM units. It always
+        opposes the motion with the same magnitude and, at rest, it stays put
+        as long as the push doesn't beat it.
+      * pulses_per_rev (None = no quantization): the encoder counts whole
+        pulses; the measurement is (pulses in the last window) / (N * sample_time).
+        Without quantization you measure the instantaneous speed.
+      * noise_std (0 = no noise): standard deviation (RPS) of the Gaussian noise
+        added to the measurement.
 
-    NO modela inductancia, juego mecánico, caída de batería ni retardo de
-    cómputo. El PWM se queda constante durante cada periodo de control.
+    It does NOT model inductance, mechanical backlash, battery sag or compute
+    delay. The PWM stays constant during each control period.
     """
 
     def __init__(self, gain=PLANT_GAIN, tau=PLANT_TAU, deadzone_pwm=0.0,
@@ -319,30 +318,29 @@ class MotorPlant:
         self._last_count = 0
 
     def max_speed(self, max_pwm):
-        """Velocidad en estado estable con |pwm| = max_pwm (RPS), o sea el techo."""
+        """Steady-state speed with |pwm| = max_pwm (RPS), that is, the ceiling."""
         if max_pwm < self.deadzone_pwm:
             return 0.0
         return max(0.0, self.gain * (max_pwm - self.friction_pwm))
 
     def min_sustained_speed(self):
-        """La velocidad más baja (que no sea 0) que se puede sostener con PWM
-        constante: la que da un PWM justo igual a la zona muerta. 0 si no hay
-        zona muerta."""
+        """The lowest speed (other than 0) that a constant PWM can hold: the one
+        a PWM exactly equal to the dead zone gives. 0 if there's no dead zone."""
         if self.deadzone_pwm <= 0.0:
             return 0.0
         return max(0.0, self.gain * (self.deadzone_pwm - self.friction_pwm))
 
     def encoder_resolution(self):
-        """Cuántos RPS vale un pulso en una ventana (0 si no hay cuantización)."""
+        """How many RPS one pulse is worth in a window (0 if there's no quantization)."""
         if not self.pulses_per_rev:
             return 0.0
         return 1.0 / (self.pulses_per_rev * self.sample_time)
 
     def step(self, pwm, duration):
-        """Avanza la física `duration` segundos con el PWM constante (Euler con
-        paso physics_dt). Regresa la velocidad real al final."""
+        """Advances the physics `duration` seconds with a constant PWM (Euler with
+        step physics_dt). Returns the real speed at the end."""
         effective = 0.0 if abs(pwm) < self.deadzone_pwm else pwm
-        drive = self.gain * effective          # velocidad hacia la que empuja el PWM
+        drive = self.gain * effective          # speed the PWM pushes towards
         friction = self.gain * self.friction_pwm
         n = max(1, int(round(duration / self.physics_dt)))
         h = duration / n
@@ -351,9 +349,9 @@ class MotorPlant:
                 opposing = math.copysign(friction, self.speed)
                 new_speed = self.speed + h * (drive - self.speed - opposing) / self.tau
                 if new_speed * self.speed < 0 and abs(drive) <= friction:
-                    new_speed = 0.0            # la fricción frena, no hace que gire al revés
+                    new_speed = 0.0            # friction brakes, it doesn't make it spin backwards
             elif abs(drive) <= friction:
-                new_speed = 0.0                # quieto y sin empuje suficiente
+                new_speed = 0.0                # still, and not enough push
             else:
                 new_speed = h * (drive - math.copysign(friction, drive)) / self.tau
             self.position += 0.5 * (self.speed + new_speed) * h
@@ -361,10 +359,10 @@ class MotorPlant:
         return self.speed
 
     def read_encoder(self):
-        """Medición de velocidad (RPS) tal como la vería el firmware.
+        """Speed measurement (RPS) the way the firmware would see it.
 
-        Llámala una vez por periodo de control: con cuantización, cada llamada
-        cierra la ventana de conteo y abre la siguiente.
+        Call it once per control period: with quantization, every call closes
+        the counting window and opens the next one.
         """
         if self.pulses_per_rev:
             count = math.floor(self.position * self.pulses_per_rev)
@@ -377,10 +375,10 @@ class MotorPlant:
         return measured
 
 
-# Simulación y métricas 
+# Simulation and metrics
 
 def target_at(schedule, t):
-    """Qué target toca en el instante t, dada una lista [(t_inicio, target), ...]."""
+    """Which target applies at instant t, given a list [(t_start, target), ...]."""
     current = schedule[0][1]
     for start, value in schedule:
         if t >= start - 1e-9:
@@ -389,9 +387,9 @@ def target_at(schedule, t):
 
 
 def validate_target(target, plant, max_output):
-    """Avisa por consola si el target no se puede sostener con esta planta.
+    """Warns on the console if the target can't be held with this plant.
 
-    Regresa True si |target| <= velocidad máxima de la planta con max_output.
+    Returns True if |target| <= the plant's maximum speed with max_output.
     """
     vmax = plant.max_speed(max_output)
     vmin = plant.min_sustained_speed()
@@ -408,17 +406,17 @@ def validate_target(target, plant, max_output):
 
 
 def simulate(pid, plant, schedule, duration_s):
-    """Corre el lazo cerrado y regresa un dict de arreglos, uno por ciclo.
+    """Runs the closed loop and returns a dict of arrays, one entry per cycle.
 
-    Cada ciclo va en el mismo orden que en el firmware: leer encoder, calcular
-    el PID, aplicar el PWM los siguientes 25 ms. `speed` es la velocidad real
-    de la planta al muestrear; `measured` es lo que ve el PID.
+    Each cycle goes in the same order as in the firmware: read the encoder,
+    compute the PID, apply the PWM for the next 25 ms. `speed` is the plant's
+    real speed at sampling time; `measured` is what the PID sees.
     """
     n = int(round(duration_s * 1000 / SAMPLE_TIME_MS))
     keys = ("t", "target", "speed", "measured", "error", "pwm", "p", "i", "d", "reset")
     log = {k: np.zeros(n) for k in keys}
     for k in range(n):
-        now_ms = k * SAMPLE_TIME_MS            # millis() de mentiritas
+        now_ms = k * SAMPLE_TIME_MS            # fake millis()
         t = now_ms / 1000.0
         target = target_at(schedule, t)
         measured = plant.read_encoder()
@@ -432,7 +430,7 @@ def simulate(pid, plant, schedule, duration_s):
 
 
 def _first_crossing(ts, progress, level):
-    """Primer instante (interpolado) en que progress >= level; None si nunca pasa."""
+    """First (interpolated) instant where progress >= level; None if it never gets there."""
     idx = np.nonzero(progress >= level)[0]
     if idx.size == 0:
         return None
@@ -444,14 +442,14 @@ def _first_crossing(ts, progress, level):
 
 
 def step_metrics(log, t_start, t_end, target):
-    """Métricas de un escalón, calculadas sobre la velocidad REAL de la planta
-    (no la que mide el encoder).
+    """Step metrics, computed on the plant's REAL speed (not what the encoder
+    measures).
 
-    El escalón va de la velocidad en t_start hasta `target`, y los tiempos se
-    cuentan desde t_start. La banda de establecimiento es ±2 % de la amplitud
-    del escalón. El error en estado estable es el promedio de (target -
-    velocidad) en los últimos STEADY_WINDOW_S; el rizado es el pico a pico en
-    esa ventana. Si un tiempo no se alcanza dentro del tramo, sale None.
+    The step goes from the speed at t_start to `target`, and the times are
+    counted from t_start. The settling band is ±2 % of the step's amplitude.
+    The steady-state error is the mean of (target - speed) over the last
+    STEADY_WINDOW_S; the ripple is the peak-to-peak in that window. If a time
+    isn't reached within the segment, it comes out as None.
     """
     mask = (log["t"] >= t_start - 1e-9) & (log["t"] < t_end - 1e-9)
     ts = log["t"][mask] - t_start
@@ -491,7 +489,7 @@ def _fmt_time(value):
 
 
 def print_table(log, every_s=0.1):
-    """Tabla resumida: una fila cada `every_s` segundos, no cada ciclo (si no sería eterna)."""
+    """Summary table: one row every `every_s` seconds, not every cycle (otherwise it'd never end)."""
     stride = max(1, int(round(every_s * 1000 / SAMPLE_TIME_MS)))
     header = (f"{'t (s)':>6} | {'Target':>6} | {'Real':>6} | {'Medida':>6} | "
               f"{'Error':>6} | {'PWM':>7} | {'P':>7} | {'I':>7} | {'D':>6}")
@@ -513,7 +511,7 @@ def print_metrics(m):
     print(f"    PWM máximo usado:          {m['pwm_max']:.1f} de {MAX_PWM:.0f}")
 
 
-# Gráfica 
+# Plot
 INK, INK_2, MUTED = "#0b0b0b", "#52514e", "#898781"
 GRID, AXIS, SURFACE = "#e1e0d9", "#c3c2b7", "#fcfcfb"
 C_SPEED, C_P, C_I, C_D = "#2a78d6", "#eb6834", "#1baf7a", "#eda100"
@@ -531,9 +529,9 @@ def _style_axis(ax):
 
 
 def plot_results(results, path):
-    """Guarda la figura: una columna por escenario. Fila (a): velocidad real,
-    medida y target. Fila (b): PWM aplicado y términos P, I, D con la línea de
-    saturación."""
+    """Saves the figure: one column per scenario. Row (a): real speed, measured
+    speed and target. Row (b): applied PWM and the P, I, D terms with the
+    saturation line."""
     n = len(results)
     fig, axes = plt.subplots(2, n, figsize=(4.7 * n, 7.6), squeeze=False,
                              sharey="row", facecolor=SURFACE)
@@ -552,7 +550,7 @@ def plot_results(results, path):
         ax.plot(t, log["speed"], color=C_SPEED, linewidth=2.0, label="Velocidad real")
         ax.set_title(f"Escenario {res['key']}: {res['short']}", loc="left",
                      fontsize=10, color=INK, fontweight="bold", pad=22)
-        m = res["metrics"][-1]             # si hay varios escalones, el último
+        m = res["metrics"][-1]             # if there are several steps, the last one
         prefix = "" if len(res["metrics"]) == 1 else f"{m['y0']:.0f}→{m['target']:.0f} RPS: "
         ax.text(0.0, 1.03,
                 f"{prefix}sobrepaso {m['overshoot_pct']:.1f} %  ·  subida "
@@ -593,18 +591,18 @@ def plot_results(results, path):
     plt.close(fig)
 
 
-# Escenarios (aquí se juntan todos)
+# Scenarios (they all come together here)
 REALISTIC_PLANT = dict(
-    deadzone_pwm=30.0,      # SUPUESTO: |PWM| < 30 el motor ni se entera (medir; el sinfín puede tener más)
-    friction_pwm=10.0,      # SUPUESTO: fricción de Coulomb, en unidades de PWM
-    noise_std=0.02,         # SUPUESTO: ruido de la medición, en RPS
-    pulses_per_rev=WHEEL_PULSES_PER_REV,   # 7 * 42 * ENCODER_EDGES (de la hoja de datos)
+    deadzone_pwm=30.0,      # ASSUMED: with |PWM| < 30 the motor doesn't even notice (measure it; the worm gear may need more)
+    friction_pwm=10.0,      # ASSUMED: Coulomb friction, in PWM units
+    noise_std=0.02,         # ASSUMED: measurement noise, in RPS
+    pulses_per_rev=WHEEL_PULSES_PER_REV,   # 7 * 42 * ENCODER_EDGES (from the datasheet)
     seed=7,
 )
-RESET_THRESHOLD_RPS = 0.1   # error_threshold del escenario 4
+RESET_THRESHOLD_RPS = 0.1   # scenario 4's error_threshold
 
-TARGET_RPS = 6.0            # velocidad de prueba (máximo del motor: ~8.8 RPS a 6 V)
-TARGET_2_RPS = 3.0          # segundo target del escenario 3
+TARGET_RPS = 6.0            # test speed (motor maximum: ~8.8 RPS at 6 V)
+TARGET_2_RPS = 3.0          # scenario 3's second target
 
 SCENARIOS = [
     dict(key="1", title="planta ideal",
@@ -615,7 +613,7 @@ SCENARIOS = [
     dict(key="3", title=f"cambio de target {TARGET_RPS} a {TARGET_2_RPS} RPS",
          plant=REALISTIC_PLANT, pid={},
          schedule=[(0.0, TARGET_RPS), (2.0, TARGET_2_RPS)], duration=4.0),
-    # Extra: la misma planta del 2 pero con la bandera del firmware prendida.
+    # Extra: the same plant as scenario 2 but with the firmware flag on.
     dict(key="4", title="como el 2, con reset_within_threshold",
          short="el 2 con reset_within_threshold", plant=REALISTIC_PLANT,
          pid=dict(error_threshold=RESET_THRESHOLD_RPS, reset_within_threshold=True),
@@ -659,7 +657,7 @@ def run_scenario(cfg, gains):
 
 
 def print_conclusion(results):
-    """La conclusión sale de las métricas que dieron, no es texto fijo."""
+    """The conclusion comes from the metrics that came out, it isn't fixed text."""
     print("\n" + "=" * 78)
     print("CONCLUSIÓN")
     print("=" * 78)
