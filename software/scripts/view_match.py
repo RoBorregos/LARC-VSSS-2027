@@ -21,8 +21,8 @@ from vsss.strategies import STRATEGIES
 PATH_COLOR = {"blue": (80, 180, 255), "yellow": (255, 210, 60)}
 
 p = argparse.ArgumentParser()
-p.add_argument("--blue", default="still", choices=STRATEGIES)
-p.add_argument("--yellow", default="still", choices=STRATEGIES)
+p.add_argument("--blue", default="basic", choices=STRATEGIES)
+p.add_argument("--yellow", default="basic", choices=STRATEGIES)
 p.add_argument("--blue-differential", action="store_true", help="blue robots with 2 wheels")
 p.add_argument("--yellow-omni", action="store_true", help="yellow robots with 3 omni wheels")
 p.add_argument("--duration", type=float, default=300, help="match seconds")
