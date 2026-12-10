@@ -9,8 +9,7 @@ blue) and the yellow team 955, 771, 939 (yellow on black).
 
 import pygame
 
-# Index = robot id in the simulator (0, 1, 2)
-ARUCO_IDS = {"blue": [256, 272, 273], "yellow": [955, 771, 939]}
+from .constants import ARUCO_IDS
 
 # (dark cells, light cells) for each team. The margin is always white.
 ARUCO_COLORS = {"blue": ((0, 0, 255), (255, 255, 255)),
