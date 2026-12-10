@@ -1,0 +1,26 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# --- PlatformIO (firmware) ---
+.pio/
+
+# --- Secrets (WiFi, keys) ---
+secrets.h
+*.secret
+.env
+
+# --- Generated output ---
+*.log
