@@ -14,6 +14,7 @@
 #include "control/cinematica.h"
 #include "control/rueda.h"
 #include "control/seguridad.h"
+#include "telemetria.h"
 
 enum class Mode : uint8_t { Stopped, OpenStep, DeadZone, PID, Turns, Wheel, Omni, Sequence };
 const char* modeName(Mode m);
@@ -32,6 +33,22 @@ struct Settings {
   bool keep_sign = false;     // false = like the robot (PWM 0 reads as "+")
   bool through_zero = true;       // through-zero reversals without channel B
   float omni_max_rps = OMNI_MAX_RPS_DEFAULT;
+};
+
+// Where the CSV rows go instead of the serial port (the Mega's autonomous mode stores them
+// in the EEPROM). With no sink they go to telemetry::row(), as always.
+class RowSink {
+ public:
+  virtual void onRow(const SingleRow& f) = 0;
+  virtual void onRow(const OmniRow& f) = 0;
+};
+
+// How the last test ended (what "# FIN" printed), for the EEPROM log.
+struct TestSummary {
+  Mode mode = Mode::Stopped;
+  char reason[14] = {0};
+  int32_t pulses = 0;
+  uint8_t pid_resets = 0;
 };
 
 class TestRunner {
@@ -58,6 +75,18 @@ class TestRunner {
   void sequence();
   void stop(const char* reason);
   bool running() const { return mode_ != Mode::Stopped; }
+  Mode mode() const { return mode_; }
+  const TestSummary& lastSummary() const { return summary_; }
+
+  // --- Mega autonomous mode (no computer) ---
+  // The ping watchdog does not apply; the stalled-wheel protection stays on, and the test
+  // is cut after max_ms in total ("tiempo_maximo").
+  void setAutonomous(bool on, uint32_t max_ms) { autonomous_ = on; auto_max_ms_ = max_ms; }
+  bool autonomous() const { return autonomous_; }
+  void setRowSink(RowSink* sink) { sink_ = sink; }
+  // Dry run: the test commands only check their arguments and "start" without printing or
+  // touching the motors. "auto" uses it to validate a test line.
+  void setDryRun(bool on) { dry_run_ = on; }
 
   // --- Settings ---
   Settings& settings() { return settings_; }
@@ -101,6 +130,11 @@ class TestRunner {
   int64_t start_us_ = 0;
   bool started_ = false;
   bool three_wheels_ = false;
+  bool autonomous_ = false;
+  uint32_t auto_max_ms_ = 0;
+  bool dry_run_ = false;
+  RowSink* sink_ = nullptr;
+  TestSummary summary_;
 
   // Parameters of each test
   struct { int pwm; uint32_t ms; } open_step_{};

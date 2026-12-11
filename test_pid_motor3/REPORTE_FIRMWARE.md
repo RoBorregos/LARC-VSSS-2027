@@ -133,3 +133,46 @@ En el robot no se activa por dos razones: la bandera está en `false` y, aunque 
 | PWM | `float` | `int` (truncado) | menos de 1 PWM, despreciable |
 
 El firmware de prueba replica la lógica del robot, pero arranca con `max_output = PWM máximo` para que las banderas de los dos errores sirvan de algo. Con el comando `robot` cargas la configuración tal cual corre hoy en el robot (`max_output = 0`, Kp = 10, Ki = 360).
+
+## 9. Arduino Mega 2560 (ambiente `mega`, 2026-12-10)
+
+`test_pid_motor3` ahora también compila para una Arduino Mega 2560 (`pio run -e mega`), con la
+tabla de pines y el procedimiento de prueba en el README (sección 5c). Esto es lo que cambió y
+lo que hay que vigilar.
+
+**Pines (5 V):** motor 1 = IN1 22, IN2 23, PWM 5, A 2, B 30; motor 2 = 24, 25, 6, 3, 31; motor 3 =
+26, 27, 7, 18, 32; STBY 28 (compartido por los dos TB6612); I2C 20/21. El driver 1 va a 7.4 V y el
+driver 2 a 6 V (solo documentación: el firmware usa un único voltaje de batería).
+
+**Lo específico de ESP32 y cómo se reemplazó** (la lógica de `lib/control`, los comandos, el
+planificador y el CSV no cambiaron):
+
+| ESP32 | Mega |
+|---|---|
+| `ledcAttach` / `ledcWrite` | `analogWrite` (8 bits, igual que el duty del firmware) y Timer3/Timer4 a ~31 kHz |
+| PCNT (`driver/pulse_cnt.h`) | ISR en INT4, INT5, INT3 (pines 2, 3, 18) con `CHANGE`; B por registro de puerto |
+| FreeRTOS: 2 tareas, colas, `esp_timer` | un bucle (`cores::poll()`), buffer circular y 3 renglones |
+| `snprintf` con `%f` | `-Wl,-u,vfprintf -lprintf_flt -lm` (mismas cifras que en ESP32) |
+| strings en flash por defecto | `TELEMETRY_TEXT` + `PSTR` (los mensajes suman ~10 KB y la RAM es de 8 KB) |
+| `<cstdint>`, `<cmath>`... | `compat_avr/` (avr-gcc no trae la librería de C++) |
+| 921600 baudios | 500000 (0 % de error a 16 MHz) |
+
+**Cambios en lo compartido:**
+- Modo nuevo `x2d` en `lib/control` (cuenta ambos flancos de A y toma la dirección de B: 588 por
+  vuelta, con signo). `x4` no existe en la Mega. El simulador también lo acepta.
+- `VoltageSource::ADC` se llama ahora `Adc`: `avr/io.h` define `ADC` como macro.
+- `WHEEL_PINS` es `inline constexpr` (una sola copia en RAM).
+
+**Resultado de compilar:** RAM 3.8 KB de 8 KB (46 %), flash 55 KB de 248 KB (22 %), sin warnings. Pasan
+`pio run -e esp32s3`, `-e esp32`, `-e sim` y `pio test -e native` (nuevo `test_mega`).
+
+**Lo que NO está verificado (necesita el robot):**
+1. La ISR y los timers reales: el código compila y la lógica de flancos está probada en la compu,
+   pero no la corrí en la placa.
+2. El tiempo de formatear un renglón de tres ruedas (estimo 2–3 ms por el `printf` de floats en AVR).
+   Ocurre entre ticks, y el PID usa el `dt` medido, pero el periodo de control puede oscilar.
+3. 500000 baudios: alcanza (~16 kB/s de ~50 kB/s), pero depende del puente USB de la placa.
+4. La ISR no tiene filtro de ruido como el PCNT (5 µs): con cables largos pueden colarse flancos falsos.
+5. Un `printf` con `%d` y un `long` falla en AVR (`int` = 16 bits). Se revisó con
+   `-DTELEMETRY_CHECK_FORMATS` (ver README) sin warnings, pero hay que repetirlo al agregar mensajes.
+

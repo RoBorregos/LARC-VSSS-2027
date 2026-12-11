@@ -9,6 +9,7 @@ Ejemplos:
     python prueba_pid.py vueltas --n 10
     python prueba_pid.py analizar ../datos/2026-11-27_17-02-11_escalon.csv
     python prueba_pid.py ejemplo                                       # sin placa
+    python prueba_pid.py leer-eeprom --placa mega                      # lo que guardó la Mega sola
     python prueba_pid.py pid --t1 6 --t2 3 --sim                       # sin placa: el firmware
                                                                        # simulado (pio run -e sim)
 
@@ -36,6 +37,26 @@ sys.path.insert(0, str(TOOLS_FOLDER))
 import analisis  # noqa: E402
 
 PING_PERIOD_S = 0.25
+
+# Baudios por placa; deben coincidir con BAUD_RATE de src/config.h y monitor_speed de
+# platformio.ini. La Mega (16 MHz) no aguanta 921600: usa 500000 (error 0 %).
+BAUD_BY_BOARD = {"esp32s3": 921600, "esp32": 921600, "mega": 500000}
+# Abrir el puerto reinicia la Mega (DTR) y el bootloader tarda ~2 s en soltarla:
+# lo que se mande antes se pierde.
+MEGA_RESET_WAIT_S = 2.0
+
+
+def add_board_option(parser):
+    """--placa y --baudios, iguales en todos los scripts que hablan con la placa."""
+    parser.add_argument("--placa", dest="board", choices=sorted(BAUD_BY_BOARD), default="esp32s3",
+                        help="placa conectada (por defecto esp32s3). Fija los baudios y, en la mega, "
+                             "la espera del reinicio")
+    parser.add_argument("--baudios", dest="baud", metavar="BAUDIOS", type=int, default=None,
+                        help="por defecto los de la placa: 921600 (esp32, esp32s3) o 500000 (mega)")
+
+
+def resolve_baud(args):
+    return args.baud or BAUD_BY_BOARD[getattr(args, "board", "esp32s3")]
 
 
 # ============================================================================
@@ -97,20 +118,28 @@ class Capture:
 
 
 class Board:
-    def __init__(self, port, baud):
+    def __init__(self, port, baud, board="esp32s3"):
         import serial
 
+        self.baud = baud
         self.ser = serial.Serial()
         self.ser.port = port
         self.ser.baudrate = baud
         self.ser.timeout = 0.05
-        # On many ESP32 boards, toggling DTR/RTS when the port opens resets the board.
-        self.ser.dtr = False
-        self.ser.rts = False
+        if board != "mega":
+            # On many ESP32 boards, toggling DTR/RTS when the port opens resets the board.
+            self.ser.dtr = False
+            self.ser.rts = False
+        # On the Mega the reset on open is normal (DTR → bootloader): don't fight it, wait it out.
         self.ser.open()
         self._rest = b""
         print(f"Conectado a {port} a {baud} baudios.")
-        self._wait_ready()
+        if board == "mega":
+            print(f"Esperando {MEGA_RESET_WAIT_S:g} s a que la Mega termine de reiniciarse...")
+            time.sleep(MEGA_RESET_WAIT_S)
+            self._wait_ready(timeout_s=8.0)
+        else:
+            self._wait_ready()
 
     def send(self, text):
         self.ser.write((text + "\n").encode())
@@ -140,7 +169,7 @@ class Board:
                 return
         sys.exit("La placa no contesta. Revisa:\n"
                  "  - que el firmware test_pid_motor esté cargado,\n"
-                 "  - el puerto (--puerto) y los baudios (--baudios, 921600 como en platformio.ini),\n"
+                 f"  - el puerto (--puerto), la placa (--placa) y los baudios (--baudios; ahora {self.baud}, como en platformio.ini),\n"
                  "  - que no tengas el monitor serie (pio device monitor) abierto en el mismo puerto.")
 
     def command(self, text, timeout_s=1.5):
@@ -199,7 +228,7 @@ def open_board(args):
     if getattr(args, "sim", False):
         import placa_simulada
         return placa_simulada.SimulatedBoard.from_args(args)
-    return Board(args.port or find_port(), args.baud)
+    return Board(args.port or find_port(), resolve_baud(args), getattr(args, "board", "esp32s3"))
 
 
 def save(lines, mode, sim=False):
@@ -254,6 +283,64 @@ def pid_commands(args):
     if args.two_directions:
         cmds.append("unadir 0")
     return cmds
+
+
+# How long to wait for the Mega to send its whole EEPROM log (224 rows at most).
+EEPROM_DUMP_TIMEOUT_S = 30.0
+
+
+def read_eeprom(args, omni_analyze=None):
+    """Asks the Mega for what its autonomous test stored ('volcar'), saves it in datos/ and
+    analyzes it like a normal run. The rows come back as the usual CSV, so everything after
+    the capture is the same as for a test run from the computer.
+
+    Two differences from a normal run, both from the compact format on the EEPROM: the
+    numbers have fewer decimals (0.001 RPS), and the rows are not 10/25 ms apart but one
+    of every N (the '# EEPROM' line says how many were saved)."""
+    if getattr(args, "board", "mega") != "mega":
+        sys.exit("leer-eeprom solo existe en la Mega (--placa mega).")
+    board = Board(args.port or find_port(), resolve_baud(args), "mega")
+    capture = Capture("volcar", progress=False)
+    try:
+        # Whatever the board said while it woke up (the answers to 'config') is not the dump.
+        time.sleep(0.5)
+        board.ser.reset_input_buffer()
+        board._rest = b""
+        board.send("volcar")
+        started = False
+        end = time.time() + EEPROM_DUMP_TIMEOUT_S
+        done = False
+        while time.time() < end and not done:
+            line = board.read_line()
+            if not line:
+                continue
+            if not started:
+                if line.startswith("# ERROR"):
+                    sys.exit(f"La Mega no tiene nada que volcar: {line}")
+                started = line.startswith("# EEPROM")
+                if started:
+                    print(f"  {line}")
+                continue
+            done = capture.add(line)
+        if not done:
+            sys.exit("No llegó el final ('# FIN') del volcado. Revisa el puerto y los baudios, "
+                     "y que el firmware de la Mega tenga el modo autónomo.")
+    finally:
+        board.close()
+
+    lines = capture.lines
+    header = next((l for l in lines if l.startswith("tiempo_ms")), "")
+    omni = "paso" in header.split(",")
+    mode = next((l.split("modo=")[1].split()[0] for l in lines if l.startswith("# INICIO")), "eeprom")
+    path = save(lines, mode)
+    if omni:
+        if omni_analyze is None:
+            import prueba_omni
+            omni_analyze = prueba_omni.analyze
+        omni_analyze(path, show=not args.no_show)
+    else:
+        analisis.analyze_file(path, show=not args.no_show, tau_cl=args.tau_cl,
+                              model_path=args.model, target=args.target)
 
 
 def run_test(args):
@@ -317,7 +404,7 @@ def main():
 
     board_args = argparse.ArgumentParser(add_help=False, parents=[analysis_args])
     board_args.add_argument("--puerto", dest="port", metavar="PUERTO", help="ej. /dev/cu.usbmodem101 o COM5 (si no, lo busca solo)")
-    board_args.add_argument("--baudios", dest="baud", metavar="BAUDIOS", type=int, default=921600)
+    add_board_option(board_args)
     board_args.add_argument("--pwm-max", type=int, help="tope de seguridad del PWM (por defecto 180)")
     board_args.add_argument("--ppr", type=float, help="pulsos por vuelta de rueda (por defecto 294)")
     board_args.add_argument("--alpha", type=float, help="filtro del encoder (por defecto 0.3)")
@@ -364,6 +451,12 @@ def main():
     sub.add_parser("ejemplo", parents=[analysis_args],
                    help="genera CSV de ejemplo con el simulador y los analiza (sin placa)")
 
+    le = sub.add_parser("leer-eeprom", parents=[analysis_args],
+                        help="Mega: baja lo que guardó una prueba autónoma ('auto ...' + 'volcar') y lo analiza")
+    le.add_argument("--puerto", dest="port", metavar="PUERTO", help="ej. /dev/cu.usbserial-0001 o COM5 (si no, lo busca solo)")
+    add_board_option(le)
+    le.set_defaults(board="mega")
+
     args = p.parse_args()
 
     if args.action == "analizar":
@@ -373,6 +466,8 @@ def main():
     elif args.action == "ejemplo":
         import generar_ejemplo
         generar_ejemplo.main(show=not args.no_show)
+    elif args.action == "leer-eeprom":
+        read_eeprom(args)
     else:
         run_test(args)
 

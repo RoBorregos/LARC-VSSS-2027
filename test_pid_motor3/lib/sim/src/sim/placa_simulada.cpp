@@ -41,7 +41,7 @@ int64_t SimCounter::absoluteCount() const {
 }
 
 bool SimCounter::setMode(control::EncoderMode mode) {
-  if (mode == control::EncoderMode::X4 && !channel_b_) return false;
+  if (control::modeOwnDirection(mode) && !channel_b_) return false;   // x4 and x2d read B
   mode_ = mode;
   clear();
   return true;
@@ -51,8 +51,8 @@ int32_t SimCounter::readAndClear() {
   const int64_t now = absoluteCount();
   int64_t d = now - last_count_;
   last_count_ = now;
-  if (mode_ == control::EncoderMode::X4) {
-    // Quadrature: signed, in the shaft's direction (flipped if A/B are swapped).
+  if (control::modeOwnDirection(mode_)) {
+    // Quadrature (x4) or direction from B (x2d): signed, in the shaft's direction (flipped if A/B are swapped).
     if (motor_ && motor_->ab_swapped) d = -d;
   } else {
     // x1/x2 count edges of channel A only: always up, whichever way it turns.

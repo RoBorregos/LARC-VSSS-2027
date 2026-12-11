@@ -9,52 +9,163 @@
 #include <cstdint>
 
 // ============================================================================
-// Board: ESP32-S3 (PCB VSSS_ESP32_MAIN_2025_V1 / V2_1 in electronics/)
+// Board selection
 // ============================================================================
-// I read the pins straight from the PCB netlist. V1 and V2_1 have the same pinout.
-// The robot firmware (robot_camion) still targets an ESP32-C6 with other pins;
-// those don't apply here.
-//
-// TODO: CONFIRMAR: the module variant. GPIO35, GPIO36 and GPIO37 (encoders of
-// wheels B and C) are free on WROOM-1U-N4/N8/N16, but on the "R8" variants
-// (octal PSRAM) the chip uses them internally and the encoders won't count.
+// platformio.ini defines one of these per environment:
+//   BOARD_ESP32S3  → env esp32s3: ESP32-S3 SuperMini (the robot)
+//   BOARD_ESP32    → env esp32:   classic ESP32 (esp32dev), for bench tests
+//   BOARD_MEGA     → env mega:    Arduino Mega 2560 (AVR, 8 KB of RAM)
+// native and sim define none: they get the S3 pins (the tests don't touch pins).
+// BOARD_NAME is what "# AJUSTES placa=..." prints. The simulator overrides it with
+// "simulada", so a CSV from a simulated run can never be mistaken for a real one.
+#if (defined(BOARD_ESP32) + defined(BOARD_ESP32S3) + defined(BOARD_MEGA)) > 1
+#error "Define only one of BOARD_ESP32, BOARD_ESP32S3 or BOARD_MEGA"
+#endif
+#if !defined(BOARD_ESP32) && !defined(BOARD_ESP32S3) && !defined(BOARD_MEGA)
+#define BOARD_ESP32S3
+#endif
+
+#ifndef BOARD_NAME
+#if defined(BOARD_ESP32)
+#define BOARD_NAME "esp32"
+#elif defined(BOARD_MEGA)
+#define BOARD_NAME "mega"
+#else
+#define BOARD_NAME "esp32s3"
+#endif
+#endif
+
+// Autonomous mode (auto / volcar, see autonomo.h): only the Mega has it on the board. The
+// computer-side builds (native tests, simulator: no ARDUINO macro) compile it too, against
+// a RAM stand-in for the EEPROM, so it can be tested without the board.
+#if defined(BOARD_MEGA) || !defined(ARDUINO)
+#define AUTONOMO_DISPONIBLE 1
+#else
+#define AUTONOMO_DISPONIBLE 0
+#endif
 
 // Wheel order is the one robot.py uses (ANGLES_OMNI = 90, 180, 270) and the
 // one robot_camion uses (motorLeft, motorBack, motorRight):
-//   index 0 = A = left  (90°)   → TB6612 #1 channel A, connector U11
-//   index 1 = B = back  (180°)  → TB6612 #1 channel B, connector U12
-//   index 2 = C = right (270°)  → TB6612 #2 channel A, connector U13
-// TODO: CONFIRMAR: that connector U11 really goes to the left wheel, U12 to the
-// back one and U13 to the right one. Use "rueda <i> <rps>" to check.
+//   index 0 = A = left  (90°)   → motor 1
+//   index 1 = B = back  (180°)  → motor 2
+//   index 2 = C = right (270°)  → motor 3
+// Confirmed by the team: motor 1 is the left one, motor 2 the back one and motor 3
+// the right one. The same assignment is used on both boards.
 struct WheelPins {
-  int in1;            // AIN1/BIN1 of the TB6612
-  int in2;            // AIN2/BIN2
-  int pwm;            // PWMA/PWMB
-  int enc_a;          // encoder channel A (net FAEx on the PCB)
-  int enc_b;          // encoder channel B (net FBEx); -1 if it isn't wired
+  int in1;            // IN1 of the driver
+  int in2;            // IN2
+  int pwm;            // PWM
+  int enc_a;          // encoder channel A
+  int enc_b;          // encoder channel B; -1 if it isn't wired
   const char* name; // the letter I print in the CSV
   const char* location;  // where it sits on the robot
 };
 
 constexpr int NUM_WHEELS = 3;
 
-constexpr WheelPins WHEEL_PINS[NUM_WHEELS] = {
+#ifdef BOARD_ESP32S3
+// ----------------------------------------------------------------------------
+// ESP32-S3 SuperMini (the robot). Pins match the schematic SCH_Schematic1
+// (EasyEDA, roborregos, V1.0, updated 2026-12-03). It uses the native USB of the
+// S3 (no CP2102 bridge): see the USB-CDC flags in platformio.ini.
+// The robot firmware (robot_camion) still targets an ESP32-C6 with other pins;
+// those don't apply here.
+//
+// TODO: CONFIRMAR: GPIO33 and GPIO34 (IN1/IN2 of wheel C) and GPIO35/36 (I2C) are
+// not available on modules with octal PSRAM (R8/R16 variants); check the
+// SuperMini's module before powering. Also check that every GPIO in this table is
+// actually broken out on the SuperMini header.
+// ----------------------------------------------------------------------------
+inline constexpr WheelPins WHEEL_PINS[NUM_WHEELS] = {
   //  IN1 IN2 PWM ENC_A ENC_B
-  {   1,  2,  3,  14,  21, "A", "izquierda" },   // INA1, INA2, PWMA, FAE1, FBE1
-  {   4,  5,  6,  35,  36, "B", "atras"     },   // INB1, INB2, PWMB, FAE2, FBE2
-  {  12, 11, 10,  39,  37, "C", "derecha"   },   // INC1, INC2, PWMC, FAE3, FBE3
+  {  12, 13, 11,   2,   4, "A", "izquierda" },   // Motor 1, driver 1 channel A
+  {  17, 18, 14,   5,   6, "B", "atras"     },   // Motor 2, driver 1 channel B
+  {  33, 34, 21,   7,  10, "C", "derecha"   },   // Motor 3, driver 2 channel A
 };
 
-// STBY of BOTH TB6612 goes to the same net (STBY_MOTOR = IO7).
-// Low = driver asleep, outputs open. The TB6612 has an internal pull-down on
-// STBY, so while the ESP32 boots the motors stay off.
-constexpr int PIN_STBY = 7;
+// STBY of both drivers goes to the same pin.
+// Low = driver asleep, outputs open. The TB6612FNG has an internal pull-down on
+// STBY, so the motors stay off while the ESP32 boots. Driver 1 uses channels A
+// and B; driver 2 only channel A (its channel B is unconnected).
+// The encoders are powered from 3V3, so their outputs never exceed 3.3 V.
+constexpr int PIN_STBY = 8;
 
-// Other things on the PCB that this test doesn't use, listed so nobody reuses them:
-//   IO8 = SDA, IO9 = SCL (4-pin connector U14, for the MPU6050)
-//   IO13 = kicker signal, IO38 = RGB LED (SK6812), IO17/IO18 = UART1
-constexpr int PIN_I2C_SDA = 8;    // TODO: CONFIRMAR (IMU, not used in this test)
-constexpr int PIN_I2C_SCL = 9;    // TODO: CONFIRMAR (IMU, not used in this test)
+// I2C bus: MPU-6050 (3V3). Not used in this test.
+constexpr int PIN_I2C_SDA = 35;
+constexpr int PIN_I2C_SCL = 36;
+
+// Spare pins: Extra1 = GPIO37, Extra2 = GPIO38, on the JST connector (3V3, GND,
+// Extra1, Extra2). Listed here so nobody reuses them.
+constexpr int PIN_EXTRA1 = 37;
+constexpr int PIN_EXTRA2 = 38;
+#endif  // BOARD_ESP32S3
+
+#ifdef BOARD_ESP32
+// ----------------------------------------------------------------------------
+// Classic ESP32 (esp32dev), bench wiring only: it is not the robot's board.
+// GPIO34..39 are input-only and have NO internal pull-up or pull-down, which is
+// fine for the encoders (push-pull outputs, powered at 3.3 V) but they would need
+// an external pull-up if an encoder had open-collector outputs.
+// GPIO16/17 are used by the PSRAM on WROVER modules; on a WROOM (esp32dev) they
+// are free.
+// ----------------------------------------------------------------------------
+inline constexpr WheelPins WHEEL_PINS[NUM_WHEELS] = {
+  //  IN1 IN2 PWM ENC_A ENC_B
+  {  26, 27, 25,  34,  35, "A", "izquierda" },   // Motor 1
+  {  16, 17, 13,  36,  39, "B", "atras"     },   // Motor 2
+  {  18, 19, 23,  32,  33, "C", "derecha"   },   // Motor 3
+};
+
+constexpr int PIN_STBY = 4;
+
+constexpr int PIN_I2C_SDA = 21;
+constexpr int PIN_I2C_SCL = 22;
+#endif  // BOARD_ESP32
+
+#ifdef BOARD_MEGA
+// ----------------------------------------------------------------------------
+// Arduino Mega 2560 (5 V logic). Two TB6612FNG:
+//   driver 1: motor 1 = channel A, motor 2 = channel B (VM 7.4 V, VCC 5 V)
+//   driver 2: motor 3 = channel A (VM 6 V); its channel B is not used (inputs to GND)
+// STBY is shared by both drivers. GND must be common (Mega, drivers, supplies).
+//
+// Encoder channel A goes to an external-interrupt pin: pin 2 = INT4, pin 3 = INT5,
+// pin 18 = INT3 (src/hw_encoder_avr.cpp has one ISR per vector, so channel A of the
+// wheels must stay on exactly these three pins). Channel B goes to any pin: the ISR
+// reads it straight from the port register (pins 30, 31, 32 = PC7, PC6, PC5).
+// Pin 18 is TX1, so Serial1 can't be used. The PWM pins are on Timer3 (5) and
+// Timer4 (6, 7), never Timer0, so millis()/micros() are not affected.
+//
+// Encoder modes here: x1 and x2 (like the ESP32), plus x2d = both edges of A with
+// the direction read from B (signed count, 588 per turn). x4 does not exist (B has
+// no interrupt). There is no hardware glitch filter either (GLITCH_NS is unused).
+// ----------------------------------------------------------------------------
+inline constexpr WheelPins WHEEL_PINS[NUM_WHEELS] = {
+  //  IN1 IN2 PWM ENC_A ENC_B
+  {  22, 23,  5,   2,  30, "A", "izquierda" },   // Motor 1, driver 1 channel A
+  {  24, 25,  6,   3,  31, "B", "atras"     },   // Motor 2, driver 1 channel B
+  {  26, 27,  7,  18,  32, "C", "derecha"   },   // Motor 3, driver 2 channel A
+};
+
+constexpr int PIN_STBY = 28;
+
+// I2C bus: MPU-6050 (AD0 = GND → address 0x68, INT not connected). Not used in this
+// test; the pins are the Mega's hardware I2C. The module takes 3.3 V while the Mega
+// drives 5 V: see the checklist in the README before connecting it.
+constexpr int PIN_I2C_SDA = 20;
+constexpr int PIN_I2C_SCL = 21;
+
+// Status LED (the one on the board): slow blink = waiting, on = running, fast blink = done or failed.
+constexpr int PIN_STATUS_LED = 13;
+
+// Compile-time checks of the table above, so a typo can't reach the robot.
+static_assert(WHEEL_PINS[0].enc_a == 2 && WHEEL_PINS[1].enc_a == 3 && WHEEL_PINS[2].enc_a == 18,
+              "encoder channel A of wheels 0, 1, 2 must be on pins 2, 3, 18 (INT4, INT5, INT3)");
+static_assert(WHEEL_PINS[0].pwm == 5 && WHEEL_PINS[1].pwm == 6 && WHEEL_PINS[2].pwm == 7,
+              "PWM pins must be 5 (Timer3) and 6, 7 (Timer4)");
+static_assert(WHEEL_PINS[0].enc_b >= 0 && WHEEL_PINS[1].enc_b >= 0 && WHEEL_PINS[2].enc_b >= 0,
+              "x2d needs channel B on every wheel");
+#endif  // BOARD_MEGA
 
 // Which way each motor is mounted. If "rueda <i> 1" spins the wheel the wrong way
 // (see README), set its flag here, or try it first with "invertir <i> 1".
@@ -72,7 +183,13 @@ constexpr int TEST_WHEEL = 0;
 // ============================================================================
 // Driver (TB6612FNG)
 // ============================================================================
+#ifdef BOARD_MEGA
+// Timer3/Timer4 at prescaler 1, phase-correct 8 bits: 16 MHz / 510 = 31.37 kHz.
+// (The Arduino default for these pins is 490 Hz, which makes the motors whine.)
+constexpr uint32_t PWM_FREQUENCY_HZ = 31372;
+#else
 constexpr uint32_t PWM_FREQUENCY_HZ = 20000;   // same as Motor.hpp
+#endif
 constexpr uint8_t PWM_RESOLUTION_BITS = 8;      // 0..255
 
 // ============================================================================
@@ -113,14 +230,15 @@ constexpr float ROBOT_PY_MAX_RPM = 440.0f;
 // ============================================================================
 // Battery
 // ============================================================================
-// TODO: CONFIRMAR: probably a 2S LiPo: 7.4 V nominal, 8.4 V full, 6.0 V empty.
+// Schematic: 2S LiPo "BATERIA7.4V", 800 mAh: 7.4 V nominal, 8.4 V full, 6.0 V empty.
+// Three motors stalled at once would draw ~2 A: keep the stall tests short.
 // This is only the value assumed when nobody says otherwise; the command
 // "bateria <V>" overrides it with what your multimeter reads.
 constexpr float BATTERY_VOLTAGE = 7.4f;
 
-// There's no battery divider on the PCB: the 7.4 V net only goes to the TB6612s
-// and the 5 V regulator. If you add one, put its ADC pin and its ratio here.
-// TODO: CONFIRMAR: -1 = no divider (only "bateria <V>" by hand).
+// The schematic has no battery divider: the battery voltage is not measured. If
+// you add one, put its ADC pin and its ratio here.
+// -1 = no divider (only "bateria <V>" by hand).
 constexpr int PIN_BATTERY_ADC = -1;
 constexpr float BATTERY_DIVIDER = 3.0f;   // (R1 + R2) / R2, e.g. 20k over 10k
 
@@ -141,7 +259,19 @@ constexpr uint32_t TICK_PERIOD_MS = 5;
 constexpr uint32_t ENCODER_PERIOD_MS = 10;
 constexpr uint32_t CONTROL_PERIOD_MS = 25;
 
+#ifdef BOARD_MEGA
+// 921600 has a large UBRR error on a 16 MHz AVR; 500000 is exact with U2X.
+constexpr uint32_t BAUD_RATE = 500000;   // same as monitor_speed of env:mega
+#else
 constexpr uint32_t BAUD_RATE = 921600;   // same as monitor_speed in platformio.ini
+#endif
+
+// ============================================================================
+// Mega autonomous mode (no computer): "auto <test>" arms it, the next boot without USB runs it
+// ============================================================================
+constexpr uint32_t AUTO_WAIT_MS = 5000;      // after power-on, before the motors move
+constexpr uint32_t AUTO_MAX_MS = 60000;      // total time ceiling of an autonomous test
+                                             // (the log stores time in 16 bits: 65 s at most)
 
 // ============================================================================
 // Safety

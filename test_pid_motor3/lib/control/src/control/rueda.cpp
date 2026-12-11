@@ -132,6 +132,15 @@ void Wheel::applyPWM(int value) {
   pwm_ = pwm;
 }
 
+void Wheel::applyPWMLimited(int value) {
+  if (stall.state() == StallState::Limited) {
+    const int lim = stall.cfg.pwm_limit;
+    if (value > lim) value = lim;
+    if (value < -lim) value = -lim;
+  }
+  applyPWM(value);
+}
+
 void Wheel::restart() {
   applyPWM(0);
   pid.reset();

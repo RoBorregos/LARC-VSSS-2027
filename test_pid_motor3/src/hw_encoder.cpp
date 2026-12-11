@@ -46,6 +46,7 @@ bool PCNTCounter::init(int pin_a, int pin_b, uint32_t glitch_ns) {
 
 bool PCNTCounter::setMode(EncoderMode mode) {
   if (unit_ == nullptr) return false;
+  if (mode == EncoderMode::X2D) return false;   // x2d is for the Arduino Mega (no PCNT there)
   if (mode == EncoderMode::X4 && channel_b_ == nullptr) return false;
 
   switch (mode) {
@@ -63,6 +64,8 @@ bool PCNTCounter::setMode(EncoderMode mode) {
       pcnt_channel_set_level_action(channel_a_, PCNT_CHANNEL_LEVEL_ACTION_KEEP,
                                     PCNT_CHANNEL_LEVEL_ACTION_KEEP);
       break;
+    case EncoderMode::X2D:
+      return false;   // already rejected above; only the Mega has x2d
     case EncoderMode::X4:
       // The classic quadrature decoder (same as ESP-IDF's rotary encoder example).
       // When B is low the count direction of channel 0 flips, and vice versa.

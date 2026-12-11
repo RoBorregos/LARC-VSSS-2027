@@ -1,0 +1,19 @@
+// compat_avr/cstdlib
+#pragma once
+#include <stdlib.h>
+// Arduino.h defines abs() as a macro, which breaks std::abs(x). Undo it here;
+// Arduino.h defines it again only in files that include it after this one.
+#ifdef abs
+#undef abs
+#endif
+// avr-libc maps labs() to a compiler builtin that "using ::labs" can't name.
+#ifdef labs
+#undef labs
+#endif
+namespace std {
+inline int abs(int v) { return v < 0 ? -v : v; }
+inline long abs(long v) { return v < 0 ? -v : v; }
+inline long labs(long v) { return v < 0 ? -v : v; }
+}  // namespace std
+// avr-libc has no strtof; double is already 32 bits here.
+inline float strtof(const char* s, char** end) { return static_cast<float>(strtod(s, end)); }

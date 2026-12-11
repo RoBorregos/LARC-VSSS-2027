@@ -7,6 +7,7 @@ namespace control {
 const char* modeName(EncoderMode m) {
   switch (m) {
     case EncoderMode::X2: return "x2";
+    case EncoderMode::X2D: return "x2d";
     case EncoderMode::X4: return "x4";
     default:              return "x1";
   }

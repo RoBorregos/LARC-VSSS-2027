@@ -135,11 +135,11 @@ def firmware_on_computer(cases):
     return info, rows
 
 
-def firmware_on_board(cases, port, baud):
+def firmware_on_board(cases, port, baud, board_name="esp32s3"):
     sys.path.insert(0, str(TOOLS_FOLDER))
     import prueba_pid  # noqa: E402  (needs pyserial)
 
-    board = prueba_pid.Board(port, baud)
+    board = prueba_pid.Board(port, baud or prueba_pid.BAUD_BY_BOARD[board_name], board_name)
     rows = []
     info = {}
     try:
@@ -294,7 +294,10 @@ def main():
     p.add_argument("--robot-py", default=str(ROBOT_PY_REFERENCE),
                    help="robot.py contra el que se compara (por defecto la copia en tools/referencia)")
     p.add_argument("--puerto", dest="port", metavar="PUERTO", help="comparar contra la placa (comando 'cine') en vez de la compu")
-    p.add_argument("--baudios", dest="baud", metavar="BAUDIOS", type=int, default=921600)
+    p.add_argument("--placa", dest="board", choices=("esp32s3", "esp32", "mega"), default="esp32s3",
+                   help="placa conectada (por defecto esp32s3)")
+    p.add_argument("--baudios", dest="baud", metavar="BAUDIOS", type=int, default=None,
+                   help="por defecto los de la placa: 921600 (esp32, esp32s3) o 500000 (mega)")
     p.add_argument("--generar-header", dest="generate_header", action="store_true",
                    help="regenerar test/test_cinematica/casos_robot_py.h y salir")
     args = p.parse_args()
@@ -305,7 +308,7 @@ def main():
         return
 
     if args.port:
-        info, rows = firmware_on_board(CASES, args.port, args.baud)
+        info, rows = firmware_on_board(CASES, args.port, args.baud, args.board)
     else:
         info, rows = firmware_on_computer(CASES)
     if len(rows) != len(CASES):

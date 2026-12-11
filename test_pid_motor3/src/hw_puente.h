@@ -2,7 +2,8 @@
 // The hardware half of the TB6612FNG: it takes the levels that
 // lib/control/motor_driver.* decided and writes them to the pins.
 // IN1/IN2 are plain GPIOs; PWM uses the LEDC peripheral at 20 kHz, 8 bits
-// (same as Motor.hpp).
+// (same as Motor.hpp). On the Arduino Mega it is analogWrite() (8 bits) with
+// Timer3/Timer4 raised to ~31 kHz.
 
 #pragma once
 #include <cstdint>

@@ -8,6 +8,7 @@ Ejemplos:
     python prueba_omni.py omni 0.3 0 0 --encoder x4 --periodo 10 --compensar --bateria 8.1
     python prueba_omni.py analizar ../datos/2026-12-07_18-00-00_omni.csv
     python prueba_omni.py ejemplo                # sin placa: simula la secuencia y la analiza
+    python prueba_omni.py leer-eeprom --placa mega   # lo que guardó la Mega con 'auto ...' (luego 'volcar')
     python prueba_omni.py secuencia --sim        # sin placa: el firmware DE VERDAD en la compu,
                                                  # con motores simulados (pio run -e sim)
     python prueba_omni.py rueda 1 2 --sim --sim-al-reves 1   # ¿qué se ve con un motor al revés?
@@ -564,7 +565,7 @@ def main():
 
     board = argparse.ArgumentParser(add_help=False, parents=[show])
     board.add_argument("--puerto", dest="port", metavar="PUERTO", help="ej. /dev/cu.usbserial-0001 o COM5 (si no, lo busca solo)")
-    board.add_argument("--baudios", dest="baud", metavar="BAUDIOS", type=int, default=921600)
+    prueba_pid.add_board_option(board)
     board.add_argument("--robot", action="store_true",
                        help="ganancias del robot (kp 10, ki por rueda, sin anti-windup)")
     board.add_argument("--kp", type=float)
@@ -602,11 +603,21 @@ def main():
     e = sub.add_parser("ejemplo", parents=[show], help="sin placa: simular la secuencia")
     e.add_argument("--periodo", dest="period", type=int, choices=(10, 25))
 
+    le = sub.add_parser("leer-eeprom", parents=[show],
+                        help="Mega: baja lo que guardó una prueba autónoma ('auto ...' + 'volcar') y lo analiza")
+    le.add_argument("--puerto", dest="port", metavar="PUERTO", help="ej. /dev/cu.usbserial-0001 o COM5 (si no, lo busca solo)")
+    prueba_pid.add_board_option(le)
+    le.set_defaults(board="mega")
+    # Same options the analysis of a normal run has, so read_eeprom() can use one code path.
+    le.set_defaults(tau_cl=None, model=None, target=6.0)
+
     args = p.parse_args()
     if args.action == "analizar":
         analyze(args.csv, show=not args.no_show)
     elif args.action == "ejemplo":
         example(args)
+    elif args.action == "leer-eeprom":
+        prueba_pid.read_eeprom(args, omni_analyze=analyze)
     else:
         run(args)
 

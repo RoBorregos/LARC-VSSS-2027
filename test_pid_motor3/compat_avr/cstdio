@@ -1,0 +1,7 @@
+// compat_avr/cstdio: needs the float-capable printf (see build_flags of env:mega).
+#pragma once
+#include <stdio.h>
+namespace std {
+using ::snprintf;
+using ::vsnprintf;
+}  // namespace std

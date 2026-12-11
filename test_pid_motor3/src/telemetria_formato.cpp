@@ -20,51 +20,57 @@ const char* omniHeader() {
          "banderas0,banderas1,banderas2\n";
 }
 
-size_t formatOutput(const Output& s, char* buf, size_t n) {
-  int length = 0;
-  switch (s.type) {
-    case OutputType::Text:
-      length = snprintf(buf, n, "%s", s.text);
-      break;
-
-    case OutputType::SingleRow: {
-      const SingleRow& f = s.single;
-      // The first nine columns are exactly the old ones (analisis.py reads them by name).
-      length = snprintf(buf, n, "%lu,%s,%.3f,%ld,%.4f,%d,%.2f,%.2f,%.2f,%.2f,%u\n",
-                       static_cast<unsigned long>(f.t_ms), f.mode,
-                       static_cast<double>(f.r.target), static_cast<long>(f.r.pulses),
-                       static_cast<double>(f.r.measured), f.r.pwm,
-                       static_cast<double>(f.r.p), static_cast<double>(f.r.i),
-                       static_cast<double>(f.r.d), static_cast<double>(f.vbat),
-                       static_cast<unsigned>(f.r.flags));
-      break;
-    }
-
-    case OutputType::OmniRow: {
-      const OmniRow& f = s.omni;
-      length = snprintf(buf, n, "%lu,%s,%u,%.3f,%.3f,%.3f,%.4f,",
-                       static_cast<unsigned long>(f.t_ms), f.mode, static_cast<unsigned>(f.step),
-                       static_cast<double>(f.ref[0]), static_cast<double>(f.ref[1]),
-                       static_cast<double>(f.ref[2]), static_cast<double>(f.factor));
-      for (int k = 0; k < 3 && length > 0 && static_cast<size_t>(length) < n; ++k) {
-        const control::WheelTelemetry& r = f.r[k];
-        length += snprintf(buf + length, n - length, "%.3f,%.4f,%d,%.2f,%.2f,",
-                          static_cast<double>(r.target), static_cast<double>(r.measured), r.pwm,
-                          static_cast<double>(r.p), static_cast<double>(r.i));
-      }
-      if (length > 0 && static_cast<size_t>(length) < n) {
-        length += snprintf(buf + length, n - length, "%.2f,%.4f,%.4f,%.4f,%u,%u,%u\n",
-                          static_cast<double>(f.vbat), static_cast<double>(f.measured_vel[0]),
-                          static_cast<double>(f.measured_vel[1]), static_cast<double>(f.measured_vel[2]),
-                          static_cast<unsigned>(f.r[0].flags),
-                          static_cast<unsigned>(f.r[1].flags),
-                          static_cast<unsigned>(f.r[2].flags));
-      }
-      break;
-    }
-  }
+namespace {
+size_t clampLength(int length, size_t n) {
   if (length < 0) return 0;
   return (static_cast<size_t>(length) < n) ? static_cast<size_t>(length) : n - 1;
+}
+}  // namespace
+
+size_t formatSingle(const SingleRow& f, char* buf, size_t n) {
+  // The first nine columns are exactly the old ones (analisis.py reads them by name).
+  const int length = snprintf(buf, n, "%lu,%s,%.3f,%ld,%.4f,%d,%.2f,%.2f,%.2f,%.2f,%u\n",
+                              static_cast<unsigned long>(f.t_ms), f.mode,
+                              static_cast<double>(f.r.target), static_cast<long>(f.r.pulses),
+                              static_cast<double>(f.r.measured), f.r.pwm,
+                              static_cast<double>(f.r.p), static_cast<double>(f.r.i),
+                              static_cast<double>(f.r.d), static_cast<double>(f.vbat),
+                              static_cast<unsigned>(f.r.flags));
+  return clampLength(length, n);
+}
+
+size_t formatOmni(const OmniRow& f, char* buf, size_t n) {
+  int length = snprintf(buf, n, "%lu,%s,%u,%.3f,%.3f,%.3f,%.4f,",
+                        static_cast<unsigned long>(f.t_ms), f.mode, static_cast<unsigned>(f.step),
+                        static_cast<double>(f.ref[0]), static_cast<double>(f.ref[1]),
+                        static_cast<double>(f.ref[2]), static_cast<double>(f.factor));
+  for (int k = 0; k < 3 && length > 0 && static_cast<size_t>(length) < n; ++k) {
+    const control::WheelTelemetry& r = f.r[k];
+    length += snprintf(buf + length, n - length, "%.3f,%.4f,%d,%.2f,%.2f,",
+                       static_cast<double>(r.target), static_cast<double>(r.measured), r.pwm,
+                       static_cast<double>(r.p), static_cast<double>(r.i));
+  }
+  if (length > 0 && static_cast<size_t>(length) < n) {
+    length += snprintf(buf + length, n - length, "%.2f,%.4f,%.4f,%.4f,%u,%u,%u\n",
+                       static_cast<double>(f.vbat), static_cast<double>(f.measured_vel[0]),
+                       static_cast<double>(f.measured_vel[1]), static_cast<double>(f.measured_vel[2]),
+                       static_cast<unsigned>(f.r[0].flags),
+                       static_cast<unsigned>(f.r[1].flags),
+                       static_cast<unsigned>(f.r[2].flags));
+  }
+  return clampLength(length, n);
+}
+
+size_t formatOutput(const Output& s, char* buf, size_t n) {
+  switch (s.type) {
+    case OutputType::Text:
+      return clampLength(snprintf(buf, n, "%s", s.text), n);
+    case OutputType::SingleRow:
+      return formatSingle(s.single, buf, n);
+    case OutputType::OmniRow:
+      return formatOmni(s.omni, buf, n);
+  }
+  return 0;
 }
 
 }  // namespace telemetry

@@ -1,0 +1,3 @@
+// compat_avr/cctype
+#pragma once
+#include <ctype.h>

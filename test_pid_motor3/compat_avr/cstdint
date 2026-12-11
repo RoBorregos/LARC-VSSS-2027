@@ -1,0 +1,3 @@
+// compat_avr/cstdint: <cstdint> for avr-gcc (no libstdc++).
+#pragma once
+#include <stdint.h>

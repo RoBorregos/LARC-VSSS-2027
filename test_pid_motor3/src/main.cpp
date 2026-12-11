@@ -1,5 +1,6 @@
 // main.cpp
-// Test firmware for the wheel-speed PID of the VSS robot (ESP32-S3).
+// Test firmware for the wheel-speed PID of the VSS robot (ESP32-S3, classic ESP32
+// or Arduino Mega 2560: see config.h and platformio.ini).
 //
 // main only builds things and starts the cores; it has no hardware logic:
 //   1. Every motor pin low, so nothing moves while the board boots.
@@ -14,14 +15,24 @@
 
 #include "config.h"
 #include "control/rueda.h"
+#ifdef BOARD_MEGA
+#include "autonomo_avr.h"
+#include "hw_encoder_avr.h"
+#include "imu_avr.h"
+#else
 #include "hw_encoder.h"
+#endif
 #include "hw_puente.h"
 #include "nucleos.h"
 #include "pruebas.h"
 #include "telemetria.h"
 
 namespace {
+#ifdef BOARD_MEGA
+ISRCounter counters[NUM_WHEELS];     // external interrupts (the Mega has no PCNT)
+#else
 PCNTCounter counters[NUM_WHEELS];
+#endif
 TB6612Bridge bridges[NUM_WHEELS];
 control::Wheel wheels[NUM_WHEELS];
 TestRunner tests;
@@ -31,8 +42,10 @@ void setup() {
   // First of all: every motor pin and STBY low.
   bridgesShutdownAll();
 
+#ifndef BOARD_MEGA
   // A bigger TX buffer so a burst of rows doesn't block the serial task.
   Serial.setTxBufferSize(4096);
+#endif
   Serial.begin(BAUD_RATE);
 
   telemetry::init(48);
@@ -47,11 +60,11 @@ void setup() {
   }
   tests.init(wheels);
 
-  telemetry::text("\n# LISTO test_pid_motor (ESP32-S3, 3 ruedas). Prueba de una rueda: %s (%s). "
+  TELEMETRY_TEXT("\n# LISTO test_pid_motor (placa %s, 3 ruedas). Prueba de una rueda: %s (%s). "
                     "Escribe 'ayuda'.\n",
-                    WHEEL_PINS[TEST_WHEEL].name, WHEEL_PINS[TEST_WHEEL].location);
+                    BOARD_NAME, WHEEL_PINS[TEST_WHEEL].name, WHEEL_PINS[TEST_WHEEL].location);
   if (!hardware_ok) {
-    telemetry::text("# AVISO no se pudo configurar algun encoder (PCNT). Revisa los pines en config.h\n");
+    TELEMETRY_TEXT("# AVISO no se pudo configurar algun encoder (PCNT). Revisa los pines en config.h\n");
   }
   tests.printConfig();
 
@@ -59,9 +72,19 @@ void setup() {
     // Without the tasks nothing works; at least say it on the UART directly.
     Serial.println("# ERROR no pude crear las tareas o el temporizador");
   }
+#ifdef BOARD_MEGA
+  autorun::begin(tests);   // armed by "auto": waits 5 s and runs once, if no computer is there
+#endif
 }
 
 void loop() {
+#ifdef BOARD_MEGA
+  // One core, no tasks: the whole firmware is this call (see nucleos_avr.cpp).
+  cores::poll();
+  autorun::poll();
+  imu::poll(tests.running());
+#else
   // Everything happens in the two tasks. Arduino's loop just sleeps.
   vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
 }

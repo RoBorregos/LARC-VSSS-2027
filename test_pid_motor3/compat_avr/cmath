@@ -1,0 +1,11 @@
+// compat_avr/cmath: only what the firmware uses. On AVR double == float (32 bits),
+// so the float and double versions are the same function.
+#pragma once
+#include <math.h>
+namespace std {
+using ::cos;
+using ::fabs;
+using ::isfinite;
+using ::sin;
+using ::sqrt;
+}  // namespace std

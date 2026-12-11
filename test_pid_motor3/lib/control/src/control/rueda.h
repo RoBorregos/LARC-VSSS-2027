@@ -97,6 +97,10 @@ class Wheel {
   void update(float dt_s, float battery_factor = 1.0f);
   // Open loop: Motor::set_pwm(). Clamps to ±pwm_max and sets the encoder's sign.
   void applyPWM(int value);
+  // Same, but honouring "trabadoaccion limitar": while the wheel is flagged stuck and
+  // limited, |PWM| is capped at the limit (sign kept). The open-loop tests (escalon, zona,
+  // vueltas) use this; the closed loop does the same cap inside update().
+  void applyPWMLimited(int value);
 
   // Start of a test: PWM 0, PID and encoder clean, detectors reset.
   void restart();

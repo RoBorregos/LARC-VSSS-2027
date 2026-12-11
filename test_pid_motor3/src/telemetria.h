@@ -41,7 +41,13 @@ struct OmniRow {
   control::WheelTelemetry r[3];
 };
 
+#ifdef __AVR__
+// The Mega never queues an Output (there is no output queue, see telemetria_avr.cpp):
+// this only sizes local buffers such as the one of the "cine" command.
+constexpr size_t TEXT_MAX = 320;
+#else
 constexpr size_t TEXT_MAX = 480;
+#endif
 
 struct Output {
   OutputType type;
@@ -67,4 +73,33 @@ const char* omniHeader();
 bool receive(Output& s, uint32_t wait_ms);
 size_t formatOutput(const Output& s, char* buf, size_t n);
 
+// The same formatting for one row, without an Output (the Mega has no Output queue).
+size_t formatSingle(const SingleRow& f, char* buf, size_t n);
+size_t formatOmni(const OmniRow& f, char* buf, size_t n);
+
+#ifdef __AVR__
+// --- Arduino Mega only (telemetria_avr.cpp) ---
+// Like text(), but the format string is in flash (PSTR). 8 KB of RAM can't hold ~10 KB
+// of message strings, so every call with a literal goes through TELEMETRY_TEXT.
+void text_P(const char* fmt_P, ...);
+// Sends what is queued, without blocking. Call it from loop() as often as you can.
+void pump();
+// While muted, text() / text_P() print nothing (the autonomous test: nobody is reading).
+void setMuted(bool muted);
+#endif
+
 }  // namespace telemetry
+
+// telemetry::text() for a literal format string. On the ESP32 boards and in the
+// simulator it is exactly telemetry::text(); on the Mega the string stays in flash.
+// The flash version can't be checked by the compiler (PSTR hides the literal). On an AVR
+// int is 16 bits, so a "%d" with a long that was fine on the ESP32 is now wrong. To
+// check every format against AVR's real types, compile once with
+//   PLATFORMIO_BUILD_FLAGS=-DTELEMETRY_CHECK_FORMATS pio run -e mega
+// (it will not link: the strings then take RAM; only read the -Wformat warnings).
+#if defined(__AVR__) && !defined(TELEMETRY_CHECK_FORMATS)
+#include <avr/pgmspace.h>
+#define TELEMETRY_TEXT(fmt, ...) ::telemetry::text_P(PSTR(fmt), ##__VA_ARGS__)
+#else
+#define TELEMETRY_TEXT(fmt, ...) ::telemetry::text(fmt, ##__VA_ARGS__)
+#endif

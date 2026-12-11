@@ -7,7 +7,7 @@ namespace control {
 const char* sourceName(VoltageSource f) {
   switch (f) {
     case VoltageSource::Manual: return "manual";
-    case VoltageSource::ADC:    return "adc";
+    case VoltageSource::Adc:    return "adc";
     default:                    return "supuesto";
   }
 }
@@ -24,13 +24,13 @@ void Battery::setManual(float v) {
 
 void Battery::adcReading(float v, float dt_s, float tau_s) {
   if (!(v > 0.0f)) return;
-  if (source_ != VoltageSource::ADC || !(tau_s > 0.0f)) {
+  if (source_ != VoltageSource::Adc || !(tau_s > 0.0f)) {
     v_ = v;   // first reading: start the filter from it
   } else {
     const float a = dt_s / (tau_s + dt_s);
     v_ += a * (v - v_);
   }
-  source_ = VoltageSource::ADC;
+  source_ = VoltageSource::Adc;
 }
 
 float Battery::factor() const {

@@ -4,16 +4,14 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 #include "bateria_adc.h"
 #include "hw_puente.h"
 #include "telemetria.h"
 
-// The simulator (lib/sim) builds this same file with BOARD_NAME="simulada", so a
-// CSV from a simulated run can never be mistaken for one from the robot.
-#ifndef BOARD_NAME
-#define BOARD_NAME "esp32s3"
-#endif
+// BOARD_NAME (config.h) is what "# AJUSTES placa=..." prints; the simulator
+// (lib/sim) builds this same file with BOARD_NAME="simulada".
 
 using namespace control;
 
@@ -41,7 +39,7 @@ void TestRunner::init(Wheel* wheels) {
   g.center_dist_m = CENTER_DIST_M;
   for (int i = 0; i < NUM_WHEELS; ++i) g.angles_deg[i] = WHEEL_ANGLES_DEG[i];
   if (!kin_.configure(g)) {
-    telemetry::text("# AVISO la cinematica no es invertible con estos angulos (det=%.6f)\n",
+    TELEMETRY_TEXT("# AVISO la cinematica no es invertible con estos angulos (det=%.6f)\n",
                       static_cast<double>(kin_.determinant()));
   }
   battery_.init(BATTERY_VOLTAGE);
@@ -140,7 +138,7 @@ void TestRunner::printConfig() {
   Wheel& r = testWheel();
   const PIDParams& p = r.pid.params;
   // The same keys as before (analisis.py reads them), in one line.
-  telemetry::text(
+  TELEMETRY_TEXT(
       "# CONFIG rueda=%s ppr=%.1f alpha=%.3f pwm_max=%d kp=%.4f ki=%.4f kd=%.4f "
       "max_output=%.1f min_output=%.1f error_threshold=%.4f reset_within_threshold=%d "
       "one_direction_only=%d fix_clamp=%d fix_reset=%d periodo_ms=%lu "
@@ -155,13 +153,13 @@ void TestRunner::printConfig() {
       (PWM_STALL < settings_.pwm_max) ? PWM_STALL : settings_.pwm_max,
       static_cast<double>(battery_.voltage()));
   // Everything new goes in a second line. dir= says where the sign of the speed comes from.
-  telemetry::text(
+  TELEMETRY_TEXT(
       "# AJUSTES placa=" BOARD_NAME " encoder=%s dir=%s freno=%d signo_cero=%d paso_cero=%d "
       "fix_unadir=%d vbat=%.2f vbat_fuente=%s compensar=%d vnom=%.2f vpiso=%.2f "
       "trabado_ms=%lu trabado_accion=%s trabado_pwm=%d despues_ms=%lu "
       "ki_ruedas=%.1f/%.1f/%.1f invertidos=%d/%d/%d enc_invertidos=%d/%d/%d "
       "omni_max_rps=%.2f rueda_prueba=%d\n",
-      modeName(settings_.encoder_mode), (settings_.encoder_mode == EncoderMode::X4) ? "encoder" : "pwm",
+      modeName(settings_.encoder_mode), modeOwnDirection(settings_.encoder_mode) ? "encoder" : "pwm",
       settings_.stop_mode == StopMode::Brake, settings_.keep_sign, settings_.through_zero, p.fix_one_dir,
       static_cast<double>(battery_.voltage()), sourceName(battery_.source()), battery_.compensate,
       static_cast<double>(battery_.v_nom), static_cast<double>(battery_.v_floor),
@@ -180,6 +178,11 @@ void TestRunner::printConfig() {
 // ============================================================================
 
 void TestRunner::startTest(Mode next, bool three_wheels) {
+  if (dry_run_) {   // only "is it valid?": nothing is printed, nothing moves
+    mode_ = next;
+    three_wheels_ = three_wheels;
+    return;
+  }
   // Always from scratch: motors off, PID and encoders clean.
   for (int i = 0; i < NUM_WHEELS; ++i) wheels_[i].restart();
   three_wheels_ = three_wheels;
@@ -189,8 +192,8 @@ void TestRunner::startTest(Mode next, bool three_wheels) {
   csv_step_ = 0;
 
   printConfig();
-  telemetry::text("# INICIO modo=%s\n", modeName(next));
-  telemetry::text("%s", three_wheels ? telemetry::omniHeader() : telemetry::singleHeader());
+  TELEMETRY_TEXT("# INICIO modo=%s\n", modeName(next));
+  TELEMETRY_TEXT("%s", three_wheels ? telemetry::omniHeader() : telemetry::singleHeader());
 
   bridgesEnable(true);
   mode_ = next;
@@ -200,6 +203,10 @@ void TestRunner::startTest(Mode next, bool three_wheels) {
 }
 
 void TestRunner::stop(const char* reason) {
+  if (dry_run_) {
+    mode_ = Mode::Stopped;
+    return;
+  }
   // Coasting, never braking: with the worm gear I'd rather not stop it dead
   // when something went wrong. Then STBY low.
   for (int i = 0; i < NUM_WHEELS; ++i) wheels_[i].coast();
@@ -216,7 +223,12 @@ void TestRunner::stop(const char* reason) {
       pulses = testWheel().totalPulses();
       resets = testWheel().pidResets();
     }
-    telemetry::text("# FIN modo=%s motivo=%s pulsos_totales=%ld resets_pid=%d\n",
+    summary_.mode = mode_;
+    summary_.pulses = pulses;
+    summary_.pid_resets = static_cast<uint8_t>(resets > 255 ? 255 : resets);
+    strncpy(summary_.reason, reason, sizeof(summary_.reason) - 1);
+    summary_.reason[sizeof(summary_.reason) - 1] = '\0';
+    TELEMETRY_TEXT("# FIN modo=%s motivo=%s pulsos_totales=%ld resets_pid=%d\n",
                       modeName(mode_), reason, pulses, resets);
   }
   mode_ = Mode::Stopped;
@@ -313,8 +325,17 @@ void TestRunner::tickControl(float dt_s) {
 }
 
 void TestRunner::checkWatchdog() {
+  if (autonomous_) {
+    // Nobody to say "ping": instead of the watchdog, a ceiling on the total time.
+    if (mode_ != Mode::Stopped && (now_us_ - start_us_) / 1000 > static_cast<int64_t>(auto_max_ms_)) {
+      TELEMETRY_TEXT("# AVISO tiempo maximo de la prueba autonoma: %lu ms\n",
+                        static_cast<unsigned long>(auto_max_ms_));
+      stop("tiempo_maximo");
+    }
+    return;
+  }
   if (mode_ != Mode::Stopped && watchdog_.expired(now_us_)) {
-    telemetry::text("# AVISO watchdog: %lu ms sin comandos, apago el motor\n",
+    TELEMETRY_TEXT("# AVISO watchdog: %lu ms sin comandos, apago el motor\n",
                       static_cast<unsigned long>(settings_.watchdog_ms));
     stop("watchdog");
   }
@@ -328,28 +349,28 @@ void TestRunner::checkEvents() {
     const char* n = WHEEL_PINS[i].name;
 
     if (e & event::REVERSE_BLOCKED) {
-      telemetry::text("# AVISO rueda %s: reversa directa bloqueada (encoder %s, el signo sale del "
+      TELEMETRY_TEXT("# AVISO rueda %s: reversa directa bloqueada (encoder %s, el signo sale del "
                         "PWM); paso por 0 primero\n",
                         n, modeName(settings_.encoder_mode));
     }
     if (e & event::REVERSE_RELEASED) {
-      telemetry::text("# INFO rueda %s: ya esta quieta, sigue la reversa\n", n);
+      TELEMETRY_TEXT("# INFO rueda %s: ya esta quieta, sigue la reversa\n", n);
     }
     if (e & event::REVERSE_TIMEOUT) {
-      telemetry::text("# AVISO rueda %s: no se quedo quieta en %.1f s; sigo con la reversa\n", n,
+      TELEMETRY_TEXT("# AVISO rueda %s: no se quedo quieta en %.1f s; sigo con la reversa\n", n,
                         static_cast<double>(r.reverse.timeout_s));
     }
     if (e & event::STALL_LIMITED) {
-      telemetry::text("# AVISO rueda %s trabada: limito el PWM a %d y congelo el integral\n", n,
+      TELEMETRY_TEXT("# AVISO rueda %s trabada: limito el PWM a %d y congelo el integral\n", n,
                         r.stall.cfg.pwm_limit);
     }
     if (e & event::STALL_RELEASED) {
-      telemetry::text("# INFO rueda %s se libero: regreso al PWM normal\n", n);
+      TELEMETRY_TEXT("# INFO rueda %s se libero: regreso al PWM normal\n", n);
     }
     if (e & event::STALL_TRIP) {
       const bool limit = r.stall.cfg.action == StallAction::Limit;
       const float s = limit ? r.stall.cfg.max_limited_s : r.stall.timeWithoutPulses();
-      telemetry::text("# AVISO motor trabado: rueda=%s pwm=%d por %lu ms sin pulsos%s. "
+      TELEMETRY_TEXT("# AVISO motor trabado: rueda=%s pwm=%d por %lu ms sin pulsos%s. "
                         "Revisa la rueda y el cable del encoder.\n",
                         n, r.telemetry().pwm, static_cast<unsigned long>(lroundf(s * 1000.0f)),
                         limit ? " (ya limitada)" : "");
@@ -357,7 +378,7 @@ void TestRunner::checkEvents() {
       return;
     }
     if (e & event::SIGN_TRIP) {
-      telemetry::text("# AVISO rueda %s: con encoder x4 la velocidad sale al reves del PWM. "
+      TELEMETRY_TEXT("# AVISO rueda %s: con encoder x4 la velocidad sale al reves del PWM. "
                         "Prueba 'encinvertir %d 1'.\n",
                         n, i);
       stop("encoder_al_reves");
@@ -373,7 +394,7 @@ void TestRunner::checkTurnsGoal() {
   r.applyPWM(0);
   const long factor = modeFactor(settings_.encoder_mode);
   // "pulsos" and "meta" stay in x1 units so analisis.py keeps working in any mode.
-  telemetry::text("# VUELTAS pulsos=%ld meta=%ld ppr=%.1f vueltas_pedidas=%.2f cuentas=%ld "
+  TELEMETRY_TEXT("# VUELTAS pulsos=%ld meta=%ld ppr=%.1f vueltas_pedidas=%.2f cuentas=%ld "
                     "encoder=%s\n",
                     static_cast<long>(r.totalPulses()) / factor, turns_.goal_counts / factor,
                     static_cast<double>(settings_.ppr), static_cast<double>(turns_.n),
@@ -391,7 +412,11 @@ void TestRunner::singleRow(uint32_t t) {
   f.mode = modeName(mode_);
   f.r = testWheel().telemetry();
   f.vbat = battery_.voltage();
-  telemetry::row(f);
+  if (sink_) {
+    sink_->onRow(f);
+  } else {
+    telemetry::row(f);
+  }
 }
 
 void TestRunner::omniRow(uint32_t t) {
@@ -412,7 +437,11 @@ void TestRunner::omniRow(uint32_t t) {
   f.measured_vel[1] = v.vy;
   f.measured_vel[2] = v.w;
   f.vbat = battery_.voltage();
-  telemetry::row(f);
+  if (sink_) {
+    sink_->onRow(f);
+  } else {
+    telemetry::row(f);
+  }
 }
 
 // ============================================================================
@@ -425,7 +454,7 @@ void TestRunner::tickOpenStep(uint32_t t) {
   if (t < BEFORE_MS) {
     r.applyPWM(0);
   } else if (t < BEFORE_MS + open_step_.ms) {
-    r.applyPWM(open_step_.pwm);
+    r.applyPWMLimited(open_step_.pwm);
   } else if (t < BEFORE_MS + open_step_.ms + settings_.after_ms) {
     r.applyPWM(0);
   } else {
@@ -450,12 +479,12 @@ void TestRunner::tickDeadZone(uint32_t t) {
       dead_zone_.t_change = t;
       dead_zone_.pulses = 0;
     }
-    r.applyPWM(dead_zone_.pwm);
+    r.applyPWMLimited(dead_zone_.pwm);
     return;
   }
 
   if (in_step < dead_zone_.step_ms) {   // same step
-    r.applyPWM(dead_zone_.pwm);
+    r.applyPWMLimited(dead_zone_.pwm);
     return;
   }
 
@@ -464,19 +493,19 @@ void TestRunner::tickDeadZone(uint32_t t) {
 
   if (dead_zone_.phase == 0) {   // going up
     if (turning) {
-      telemetry::text("# ZONA arranque_pwm=%d\n", dead_zone_.pwm);
+      TELEMETRY_TEXT("# ZONA arranque_pwm=%d\n", dead_zone_.pwm);
       dead_zone_.phase = 1;
     } else {
       dead_zone_.pwm += dead_zone_.step;
       if (dead_zone_.pwm > settings_.pwm_max) {
-        telemetry::text("# AVISO la rueda no arranco ni con pwm_max=%d\n", settings_.pwm_max);
+        TELEMETRY_TEXT("# AVISO la rueda no arranco ni con pwm_max=%d\n", settings_.pwm_max);
         stop("no_arranco");
         return;
       }
     }
   } else {                 // going down
     if (!turning) {
-      telemetry::text("# ZONA paro_pwm=%d ultimo_girando=%d\n", dead_zone_.pwm,
+      TELEMETRY_TEXT("# ZONA paro_pwm=%d ultimo_girando=%d\n", dead_zone_.pwm,
                         dead_zone_.pwm + dead_zone_.step);
       stop("fin");
       return;
@@ -490,7 +519,7 @@ void TestRunner::tickDeadZone(uint32_t t) {
 
   dead_zone_.t_change = t;
   dead_zone_.pulses = 0;
-  r.applyPWM(dead_zone_.pwm);
+  r.applyPWMLimited(dead_zone_.pwm);
 }
 
 // 3) Closed-loop PID: rest → target 1 → target 2 → rest.
@@ -523,11 +552,11 @@ void TestRunner::tickTurns(uint32_t t) {
     return;
   }
   if (t > TURNS_TIMEOUT_MS) {
-    telemetry::text("# AVISO vueltas: se acabo el tiempo sin llegar a la meta\n");
+    TELEMETRY_TEXT("# AVISO vueltas: se acabo el tiempo sin llegar a la meta\n");
     stop("timeout");
     return;
   }
-  r.applyPWM(turns_.pwm);
+  r.applyPWMLimited(turns_.pwm);
 }
 
 // 5) One wheel of the three in closed loop: wiring and direction check.
@@ -595,7 +624,7 @@ void TestRunner::tickSequence(uint32_t t, float dt_s) {
     csv_step_ = static_cast<uint8_t>(k + 1);
     if (k != current_step_) {
       current_step_ = k;
-      telemetry::text("# PASO n=%d nombre=%s vx=%.3f vy=%.3f w=%.3f factor=%.4f\n", k + 1,
+      TELEMETRY_TEXT("# PASO n=%d nombre=%s vx=%.3f vy=%.3f w=%.3f factor=%.4f\n", k + 1,
                         p.name, static_cast<double>(p.vx), static_cast<double>(p.vy),
                         static_cast<double>(p.w), static_cast<double>(factor_));
     }

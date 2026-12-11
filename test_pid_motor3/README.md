@@ -21,23 +21,33 @@ Antes de empezar, lee [REPORTE_FIRMWARE.md](REPORTE_FIRMWARE.md) y la sección
 
 ```
 test_pid_motor/
-├── platformio.ini            esp32s3 (la placa), native (pruebas en la compu), sim (simulador)
+├── platformio.ini            esp32s3 (la placa), esp32 (ESP32 clásico, banco), mega (Arduino Mega 2560),
+│                             native (pruebas en la compu), sim (simulador)
+├── compat_avr/               cabeceras <cstdint>, <cmath>... solo para la Mega (avr-gcc no las trae)
 ├── src/                      el firmware de la placa. Los marcados con * también se
 │   │                         compilan en la compu para el simulador (sin cambiarles nada)
 │   ├── config.h *            TODOS los datos que no sabemos seguro (// TODO: CONFIRMAR)
 │   ├── main.cpp              crea 3 ruedas y arranca los núcleos; nada de hardware
 │   ├── nucleos.h/.cpp        tarea de control (núcleo 1) y tarea serial (núcleo 0)
+│   ├── nucleos_avr.cpp       lo mismo en la Mega: un solo bucle, tick de 5 ms con micros()
 │   ├── planificador.h/.cpp * qué toca en cada tick de 5 ms (encoder, comandos, control)
 │   ├── pruebas.h/.cpp *      qué hace cada prueba en cada ciclo, seguridad global
 │   ├── comandos.h/.cpp *     interpreta los comandos de texto
 │   ├── telemetria.h/.cpp     la cola de salida hacia el núcleo 0
+│   ├── telemetria_avr.cpp    la salida en la Mega: buffer circular de 256 B + 3 renglones, sin FreeRTOS
+│   ├── registro.h *          formato compacto del registro de la EEPROM (enteros escalados) y cuánto cabe
+│   ├── autonomo.h/.cpp *     modo autónomo de la Mega: arma, registra, `volcar` (sobre una EEPROM abstracta)
+│   ├── autonomo_avr.h/.cpp   la EEPROM real, los 5 s de espera, el LED y la detección de computadora
+│   ├── imu_avr.h/.cpp        el comando `imu` (MPU-6050 por I2C)
 │   ├── telemetria_formato.cpp *  renglones CSV y mensajes '#' (el texto exacto)
 │   ├── hw_encoder.h/.cpp     PCNT de la S3 (x1/x2/x4)
-│   ├── hw_puente.h/.cpp      TB6612: IN1, IN2, PWM (LEDC) y STBY
-│   └── bateria_adc.h/.cpp    lectura del ADC (si un día la PCB trae divisor)
+│   ├── hw_encoder_avr.h/.cpp interrupciones externas de la Mega (x1/x2/x2d)
+│   ├── hw_puente.h/.cpp      TB6612: IN1, IN2, PWM (LEDC; analogWrite en la Mega) y STBY
+│   └── bateria_adc.h/.cpp    lectura del ADC (si un día la placa trae divisor)
 ├── lib/control/src/control/  lo que NO toca hardware: compila en la placa Y en la compu
 │   ├── pid.h/.cpp            el PID (= PID.cpp) + fixclamp, fixreset, fixunadir
 │   ├── encoder.h/.cpp        pulsos → RPS, signo, filtro (= Encoder.hpp)
+│   ├── cuadratura.h          qué suma un flanco del canal A según el modo (lo usa la ISR de la Mega)
 │   ├── motor_driver.h/.cpp   tabla de verdad del TB6612, freno/libre, inversión
 │   ├── rueda.h/.cpp          Encoder + MotorDriver + PID + seguridad de una rueda
 │   ├── cinematica.h/.cpp     robot.py (inversa, saturación) + cinemática directa
@@ -49,7 +59,7 @@ test_pid_motor/
 │   ├── telemetria_sim.cpp    la cola de salida, sin FreeRTOS
 │   └── main_sim.cpp          el programa "sim": el firmware por stdin/stdout
 ├── test/                     pruebas en la compu (pio test -e native)
-│   ├── test_pid/  test_cinematica/  test_medicion/  test_rueda/
+│   ├── test_pid/  test_cinematica/  test_medicion/  test_rueda/  test_mega/  test_autonomo/
 │   └── test_firmware/        el firmware COMPLETO contra la placa simulada
 ├── tools/
 │   ├── prueba_pid.py         pruebas de UNA rueda desde la compu (--sim: sin placa)
@@ -68,7 +78,7 @@ test_pid_motor/
 
 ```
                  ┌──────────────── NÚCLEO 0 ───────────────┐
-  USB ─ CP2102N ─┤ tarea serial (prioridad 5)              │
+  USB nativo ────┤ tarea serial (prioridad 5)              │
    921600 baud   │  · junta caracteres hasta '\n'          │
                  │  · manda cada línea a la COLA DE ENTRADA ├──┐
                  │  · saca de la COLA DE SALIDA, formatea   │  │
@@ -116,12 +126,13 @@ Todo está en `src/config.h`, marcado con `// TODO: CONFIRMAR`:
 
 | Dato | Valor que puse | De dónde salió |
 |---|---|---|
-| Placa | ESP32-S3 (`esp32-s3-devkitc-1`, 4 MB) | La PCB (ESP32-S3-WROOM-1U). Antes decía C6. |
-| Variante del módulo | sin PSRAM octal | Si es **R8** (PSRAM octal), GPIO35/36/37 no se pueden usar y se pierden los encoders de B y C. |
-| Pines de las ruedas | ver [tabla](#5-conexiones-de-la-pcb) | El esquemático de la PCB (V1 y V2_1 iguales). |
-| STBY | IO7, compartido por los dos TB6612 | La PCB. El firmware lo prende al empezar cada prueba y lo apaga en `alto`. |
+| Placa | ESP32-S3 (`esp32-s3-devkitc-1`, 4 MB) | La placa nueva (ESP32-S3 SuperMini, USB nativo). Antes decía C6. |
+| Variante del módulo | sin PSRAM octal | Con PSRAM octal, GPIO33–37 no se pueden usar: se pierden IN1/IN2 de la rueda C (33/34) y el I2C (35/36). |
+| Pines de las ruedas | ver [tabla](#5-conexiones-de-la-placa) | Tabla de cableado de la placa nueva; **verificados contra el esquemático** `SCH_Schematic1` (2026-12-03). |
+| Qué motor es cuál | motor 1 = izquierda, 2 = atrás, 3 = derecha | Confirmado por el equipo. |
+| STBY | GPIO8, compartido por los dos drivers | La tabla de cableado. El firmware lo prende al empezar cada prueba y lo apaga en `alto`. |
 | Pulsos por vuelta | 294 (x1) | 7 PPR × 42 de la hoja. **El robot usa 826.** Ver Paso 2. |
-| Batería | 7.4 V supuesto | 2S. La PCB **no** tiene divisor para medirla: usa `bateria <V>`. |
+| Batería | 7.4 V (LiPo 2S, 800 mAh) | Esquemático. La placa **no** tiene divisor para medirla: usa `bateria <V>`. |
 | Sentido de cada motor | ninguno invertido | Hay que verlo con `rueda <i>` (Paso 7). |
 | A/B de cada encoder | ninguno invertido | Solo importa en x4. Ver Paso 6. |
 | RPM del motor | 530 (hoja) | `robot.py` usa 440. Ver [Discrepancias](#13-discrepancias-que-siguen-abiertas). |
@@ -180,8 +191,25 @@ Desde `test_pid_motor/`:
 ~/.platformio/penv/bin/pio device monitor
 ```
 
-Al prender sale `# LISTO test_pid_motor (ESP32-S3, 3 ruedas)`, un `# CONFIG` y un
-`# AJUSTES`. Escribe `ayuda` para ver los comandos. `Ctrl+C` cierra el monitor.
+Con el ESP32 clásico del banco (sección 5b) usa `-e esp32` en lugar de `-e esp32s3`. Con la
+Arduino Mega (sección 5c), `-e mega`:
+
+```bash
+~/.platformio/penv/bin/pio run -e mega -t upload
+```
+
+```bash
+~/.platformio/penv/bin/pio device monitor -e mega
+```
+
+El ESP32 clásico:
+
+```bash
+~/.platformio/penv/bin/pio run -e esp32 -t upload
+```
+
+Al prender sale `# LISTO test_pid_motor (placa esp32s3, 3 ruedas)` (o `esp32`), un `# CONFIG` y un
+`# AJUSTES placa=...`, que dice en qué placa corre. Escribe `ayuda` para ver los comandos. `Ctrl+C` cierra el monitor.
 
 > **El watchdog y el monitor a mano.** Si no llega ningún comando en 2 s durante una
 > prueba, todo se apaga. Los scripts mandan `ping` solos; a mano escribe primero
@@ -265,7 +293,7 @@ lógica del PID con todas sus banderas, el análisis de Python de punta a punta.
 **Qué no:** los números del motor de verdad (el modelo usa la hoja: 530 RPM a 6 V,
 τ = 0.25 s; la zona muerta, la fricción y cuánto tarda en pararse suelto son
 supuestos), el ruido real del encoder, la corriente, el enlace serial a 921600 y los
-pines de la PCB. Eso sigue necesitando la placa.
+pines de la placa. Eso sigue necesitando la placa.
 
 Dos cosas que el simulador ya enseñó:
 
@@ -277,22 +305,299 @@ Dos cosas que el simulador ya enseñó:
   frena. En `secuencia` se ve como un pico positivo después de cada tramo negativo.
   `--signocero` (`signocero 1`) conserva el último signo y el pico desaparece.
 
-## 5. Conexiones de la PCB
+## 5. Conexiones de la placa
 
-Del esquemático (ESP32-S3-WROOM-1U). Las ruedas van en el orden de `robot.py`:
+Placa ESP32-S3 SuperMini. Las ruedas van en el orden de `robot.py`:
 
-| Rueda | Lugar (ángulo) | IN1 | IN2 | PWM | Encoder A | Encoder B |
-|---|---|---|---|---|---|---|
-| 0 = A | izquierda (90°) | IO1 | IO2 | IO3 | IO14 | IO21 |
-| 1 = B | atrás (180°) | IO4 | IO5 | IO6 | IO35 | IO36 |
-| 2 = C | derecha (270°) | IO12 | IO11 | IO10 | IO39 | IO37 |
+| Rueda | Motor / driver | Lugar (ángulo) | IN1 | IN2 | PWM | Encoder A | Encoder B |
+|---|---|---|---|---|---|---|---|
+| 0 = A | Motor 1, driver 1 canal A | izquierda (90°) | GPIO12 | GPIO13 | GPIO11 | GPIO2 | GPIO4 |
+| 1 = B | Motor 2, driver 1 canal B | atrás (180°) | GPIO17 | GPIO18 | GPIO14 | GPIO5 | GPIO6 |
+| 2 = C | Motor 3, driver 2 canal A | derecha (270°) | GPIO33 | GPIO34 | GPIO21 | GPIO7 | GPIO10 |
 
-- STBY de los dos TB6612: **IO7**. El TB6612 tiene pull-down interno en STBY: mientras la
-  ESP32 arranca (pin flotando), los motores quedan apagados. Uno de los dos TB6612 deja
-  su canal B sin usar.
-- I2C (MPU6050, externo, por el conector U14): SDA IO8, SCL IO9. Esta prueba no lo usa.
-- Los encoders van a 3.3 V en la PCB, así que sus salidas no pasan de 3.3 V.
+- Confirmado: motor 1 = izquierda, motor 2 = atrás, motor 3 = derecha.
+- STBY de los dos drivers: **GPIO8**. Con un TB6612 (pull-down interno en STBY), mientras
+  la ESP32 arranca los motores quedan apagados. Uno de los dos drivers deja su canal B sin usar.
+- I2C (MPU-6050, a 3V3): SDA GPIO35, SCL GPIO36. Esta prueba no lo usa.
+- Pines libres en el conector JST (3V3, GND, Extra1, Extra2): **GPIO37** y **GPIO38**.
+- Alimentación (esquemático): batería LiPo 2S 800 mAh → switch → MC7805 (5 V, a VBUS de la placa) y
+  regulador 3V3 "Mini 560" (drivers VCC, encoders, IMU). Los drivers toman VM directo de la batería.
+  El driver 2 solo usa el canal A.
+- **USB nativo:** la SuperMini no tiene puente CP2102; `platformio.ini` define
+  `-DARDUINO_USB_MODE=1` y `-DARDUINO_USB_CDC_ON_BOOT=1` para que `Serial` sea USB-CDC.
+  El puerto aparece como `usbmodem`; para cargar firmware puede hacer falta entrar en modo
+  bootloader (mantener BOOT y pulsar RESET).
+- GPIO33–37 no existen si el módulo tiene PSRAM octal; confirma el módulo y que todos los
+  pines estén sacados en el header.
 - Los dos canales de cada encoder están cableados: **x4 es posible** sin soldar nada.
+
+## 5b. Cableado en banco con un ESP32 clásico
+
+Para probar sin la SuperMini hay un ambiente `esp32` (placa `esp32dev`, misma plataforma
+pioarduino, 921600 baudios, **sin** los flags de USB-CDC: `Serial` sale por el puente
+CP2102/CH340 de la placa de desarrollo). `src/config.h` elige los pines con la macro
+`BOARD_ESP32` (ambiente `esp32`) o `BOARD_ESP32S3` (ambiente `esp32s3`); `native` y `sim`
+usan los de la S3. `# AJUSTES placa=esp32` dice cuál es.
+
+| Rueda | Motor | IN1 | IN2 | PWM | Encoder A | Encoder B |
+|---|---|---|---|---|---|---|
+| 0 = A | Motor 1 (izquierda) | GPIO26 | GPIO27 | GPIO25 | GPIO34 | GPIO35 |
+| 1 = B | Motor 2 (atrás) | GPIO16 | GPIO17 | GPIO13 | GPIO36 | GPIO39 |
+| 2 = C | Motor 3 (derecha) | GPIO18 | GPIO19 | GPIO23 | GPIO32 | GPIO33 |
+
+- STBY: **GPIO4**. I2C: SDA **GPIO21**, SCL **GPIO22**. Sin divisor de batería.
+- **Los pines 34 a 39 no tienen pull-up ni pull-down interna** (y son solo de entrada).
+  Aquí son los encoders de las ruedas 0 (GPIO34, 35) y 1 (GPIO36, 39); los de la rueda 2
+  (GPIO32, 33) sí pueden tener pull-up interna. Con encoders de salida push-pull a 3.3 V
+  no hace falta nada; si un encoder fuera de colector abierto, ponle un pull-up externo
+  (10 kΩ a 3.3 V).
+- GPIO16 y GPIO17 los usa la PSRAM en los módulos WROVER; en un WROOM (`esp32dev`) están libres.
+- Lo que usa el firmware funciona igual en el ESP32 clásico: el PCNT nuevo (`driver/pulse_cnt.h`,
+  8 unidades; usamos 3, y el filtro de 5 µs cabe en su máximo de ~12.8 µs), el LEDC
+  (`ledcAttach`, 20 kHz a 8 bits), `esp_timer` y las dos tareas en los núcleos 0 y 1.
+  El ESP32 clásico es de doble núcleo, como la S3.
+- Los encoders se alimentan a 3.3 V, nunca a 5 V.
+
+## 5c. Arduino Mega 2560
+
+El ambiente `mega` (`platform = atmelavr`, `board = megaatmega2560`, `-DBOARD_MEGA`) corre el
+mismo firmware de prueba en una Arduino Mega. No hereda nada del ambiente de las ESP32:
+sin pioarduino, sin particiones, sin USB-CDC. Los pines salen de `src/config.h`.
+
+**Driver 1 (TB6612FNG, motores 1 y 2)** y **driver 2 (TB6612FNG, motor 3)**:
+
+| Rueda | Motor | Driver | IN1 | IN2 | PWM | Encoder A (C1) | Encoder B (C2) |
+|---|---|---|---|---|---|---|---|
+| 0 = A | Motor 1 (izquierda) | 1, canal A | 22 | 23 | 5 (Timer3) | 2 (INT4) | 30 |
+| 1 = B | Motor 2 (atrás) | 1, canal B | 24 | 25 | 6 (Timer4) | 3 (INT5) | 31 |
+| 2 = C | Motor 3 (derecha) | 2, canal A | 26 | 27 | 7 (Timer4) | 18 (INT3) | 32 |
+
+- **STBY: pin 28**, compartido por los dos drivers. El canal B del driver 2 no se usa (sus entradas a GND).
+- **Alimentación:** VM del driver 1 a 7.4 V y VM del driver 2 a 6 V; VCC de los dos a 5 V. El
+  **GND tiene que ser común** (Mega, drivers, baterías y fuentes).
+- **I2C (MPU-6050):** SDA 20, SCL 21, AD0 a GND (dirección 0x68), INT sin conectar. El firmware de
+  prueba no usa el IMU: los pines solo están definidos en `config.h`, así que no hay nada que
+  pueda fallar si el módulo no está.
+- El pin 18 es TX1, así que **no se puede usar `Serial1`**.
+- El canal A de los encoders tiene que ir **exactamente** a los pines 2, 3 y 18 (cada uno tiene su
+  vector de interrupción). `config.h` lo comprueba al compilar (`static_assert`).
+
+**Qué cambia respecto a las ESP32** (todo detrás de las mismas interfaces; `lib/control`, los
+comandos, el planificador y el CSV son el mismo código):
+
+| Tema | ESP32 / S3 | Mega |
+|---|---|---|
+| Tareas | 2 tareas FreeRTOS en 2 núcleos, `esp_timer` de 5 ms | Un solo bucle: `loop()` llama a `cores::poll()`, que mide los 5 ms con `micros()` extendido a 64 bits |
+| Encoder | PCNT (hardware) | Interrupción externa en el canal A (`CHANGE`); B se lee del registro del puerto (`PINC`), no con `digitalRead` |
+| Contadores | 16 bits en hardware | `volatile int32_t`, leídos con interrupciones apagadas |
+| PWM | LEDC a 20 kHz | `analogWrite` de 8 bits (el duty ya es 0..255: no hay conversión). Timer3 y Timer4 con prescaler 1 → **31.37 kHz** (el valor por defecto de Arduino es 490 Hz y los motores chillan). El Timer0 (`millis`) no se toca |
+| Salida | cola FreeRTOS de 48 elementos | buffer circular de 256 B + 3 renglones sin formatear; el `printf` de floats corre en `loop()`, entre ticks |
+| Strings | en flash | en flash con `PSTR` (macro `TELEMETRY_TEXT`): ~10 KB de mensajes no caben en 8 KB de RAM |
+| Filtro de glitches | 5 µs en hardware | no hay |
+| Baudios | 921600 | **500000** |
+
+**Modos del encoder.** La Mega no tiene PCNT y solo el canal A tiene interrupción, así que no hay
+x4. Hay tres modos:
+
+| Modo | Cuentas por vuelta | Dirección |
+|---|---|---|
+| x1 (el robot) | 294 | del PWM |
+| x2 | 588 | del PWM |
+| **x2d** (nuevo, solo Mega) | **588** | **del encoder** (se lee B en la misma interrupción) |
+
+`pulsos_por_vuelta` sigue siendo el valor de x1 (294): el firmware multiplica por 1, 2 o 2
+(`modeFactor`). x2d cuenta como x2 pero con signo, así que se comporta como x4 (detecta
+`encoder_al_reves`, no necesita "pasar por cero") con la mitad de resolución. En la Mega,
+`encoder x4` contesta `# ERROR`. Para probar con la compu: `encoder x2d` también funciona en el
+simulador (`--sim`).
+
+**Baudios.** 921600 no funciona bien a 16 MHz (error de UBRR). 500000 con U2X tiene error 0 %.
+Está en `monitor_speed` del ambiente `mega`, en `BAUD_RATE` de `config.h` (solo `BOARD_MEGA`) y en
+los scripts: `python prueba_pid.py pid --placa mega ...` usa 500000 solo (`--baudios` lo cambia).
+Un renglón de tres ruedas mide ~160 caracteres (máximo ~190): a 10 ms son ~16 kB/s de los ~50 kB/s
+del enlace. Si algún día aparece `# AVISO se perdieron N renglones`, usa `periodo 25` o baja los decimales.
+
+**Abrir el puerto reinicia la Mega** (DTR). Los scripts de `tools/` con `--placa mega` esperan 2 s
+antes de mandar nada y luego reintentan `config` hasta 8 s. Con el monitor a mano, espera el
+`# LISTO` antes de escribir.
+
+**Memoria** (`pio run -e mega`): RAM ~3.8 KB de 8 KB (46 %) y flash ~55 KB de 248 KB (22 %). Quedan
+~4 KB para la pila. Si agregas mensajes, usa siempre `TELEMETRY_TEXT("...")` (nunca
+`telemetry::text` con un literal), y compila una vez con
+`PLATFORMIO_BUILD_FLAGS=-DTELEMETRY_CHECK_FORMATS pio run -e mega` y lee solo los warnings
+`-Wformat`: ahí un `int` mide 16 bits y un `%d` con un `long` sale mal.
+
+**Qué no pude probar sin la placa.** Compila sin warnings y pasan las pruebas de la compu
+(`test_mega`: lógica de flancos, x2d, que el duty cabe en 8 bits y que un renglón cabe en el buffer),
+pero la ISR, los timers y el tiempo real de la Mega solo se verifican con el robot. Lo que más
+puede sorprender es el tiempo de formatear un renglón de tres ruedas (estimo 2–3 ms): el PID usa el
+`dt` medido, así que sigue bien, pero el periodo del control oscila. Revísalo en la primera prueba
+(columna `tiempo_ms`).
+
+### Lista antes de la primera prueba (Mega)
+
+- [ ] **GND común** entre la Mega, los dos drivers, las baterías y las fuentes. Sin eso nada funciona o se quema algo.
+- [ ] **STBY (pin 28) en alto** durante las pruebas. El firmware lo sube al empezar y lo baja en `alto`. Con la Mega
+      sin programa los pines flotan: pon una resistencia de 10 kΩ de STBY a GND para que los motores no arranquen solos.
+- [ ] **VM:** driver 1 a 7.4 V, driver 2 a 6 V (solo está documentado; el firmware no distingue, y la compensación de
+      batería, `compensar`, usa un único voltaje: déjala apagada).
+- [ ] **Alimentación de los encoders:** a 3.3 V su salida alta (3.3 V) apenas pasa el umbral de la Mega (~3 V, 0.6 × 5 V), y puede
+      leer mal a velocidad alta. A 5 V la señal es limpia, pero revisa en la hoja del motor que el encoder acepte 5 V.
+- [ ] **Sentido de giro de cada motor** con `rueda <i> 1` (en el aire): si gira al revés de lo esperado, `invertir <i> 1`.
+- [ ] **Signo del encoder en cada motor:** en x2d, `rueda <i> 1` debe medir positivo. Si sale negativo con el motor
+      girando bien, `encinvertir <i> 1` (o cambia A/B). Si se dispara `encoder_al_reves`, es eso.
+- [ ] **Cuentas por vuelta:** con `vueltas 10` revisa que sean ~294 por vuelta en x1 (588 en x2/x2d).
+- [ ] **MPU-6050 a 3.3 V con una Mega a 5 V:** el módulo suele aceptar 5 V en VCC por su regulador, pero sus pines
+      SDA/SCL aguantan 3.3 V (máximo ~3.8 V). La librería `Wire` activa pull-ups internas a 5 V. Para la prueba de
+      ruedas **no conectes el IMU**; cuando lo uses, pon un convertidor de nivel I2C (o desactiva los pull-ups internos y
+      usa los del módulo a 3.3 V). Confirma en tu módulo si SDA/SCL tienen pull-ups propios.
+
+### Secuencia de prueba paso a paso (Mega)
+
+Siempre con las ruedas **en el aire**, `pwm_max` en 180 o menos, y sabiendo parar (`s` + Enter).
+
+1. **Sin motores:** sube el firmware (`pio run -e mega -t upload`) y abre el monitor a 500000. Espera `# LISTO ... placa mega`.
+   `config` debe contestar `# CONFIG ...` y `# AJUSTES placa=mega encoder=x1`.
+2. **Un motor en lazo abierto:** `ruedaprueba 0`, luego `escalon 80 2000`. Debe girar sin chillar (el PWM va a 31 kHz) y
+   parar solo. Si no se mueve, sube el PWM: `zona` busca el mínimo de arranque.
+3. **Leer el encoder:** en el mismo `escalon` mira `pulsos` y `rps_medida`: deben ser positivos y estables. `vueltas 10`
+   cuenta la cuenta real por vuelta (~294 en x1).
+4. **Modo con dirección:** `encoder x2d`, luego `rueda 0 3`. Mide ~3 RPS positivos; con `rueda 0 -3` mide negativo.
+5. **PID de una rueda:** `pid 6 3`. Con el control a 25 ms y a 10 ms (`periodo 10`, usa x2 o x2d).
+6. **Las tres ruedas:** repite el paso 4 con las ruedas 1 y 2, luego `omni 0.2 0 0 2000`, `secuencia` y por último en el piso.
+
+## 5d. Modo autónomo de la Mega (sin computadora)
+
+**Para qué.** En la Mega nunca están el USB y las baterías conectados a la vez, y hoy toda prueba
+la arranca la compu y el watchdog la apaga si no recibe `ping`: con solo baterías no corre nada.
+Con este modo la Mega guarda en su EEPROM *qué* prueba correr y *con qué ajustes*; la siguiente
+vez que enciende sin computadora, la corre sola **una vez**, anota los datos en la EEPROM y se
+apaga. Después los bajas con `volcar`. Solo existe en la Mega (`BOARD_MEGA`); en las ESP32,
+`auto`, `volcar` e `imu` contestan `# ERROR ... solo existe en la Mega`.
+
+### Procedimiento
+
+1. **Configura con USB**, como siempre (la rueda en el aire): `ganancias 10 360 0`, `encoder x2d`,
+   `pwmmax 150`, `ruedaprueba 0`... Los ajustes que valen son los que tengas en ese momento.
+2. **Arma la prueba:** `auto <prueba> [parámetros]`, por ejemplo
+
+   ```
+   auto escalon 150 1500
+   auto pid 6 3 1500 1500
+   auto zona
+   auto secuencia
+   auto omni 0.3 0 0 2000
+   ```
+
+   La línea se valida primero (sin mover nada) con las mismas reglas que si la escribieras
+   sola: si un argumento está mal, lo dice y no arma nada. Contesta `# OK auto armada`
+   y cuánto cabe en el registro. `auto estado` muestra lo guardado y `auto off` lo desarma.
+3. **Desconecta el USB.** Pon el robot donde va a correr (en el aire la primera vez).
+4. **Enciende con las baterías.** El LED (pin 13) parpadea lento 5 s; luego queda **encendido**
+   mientras corre la prueba. Al terminar, o si algo falla, parpadea **rápido**.
+5. **Espera** a que parpadee rápido y **apaga**.
+6. **Conecta el USB** y manda `python tools/prueba_pid.py leer-eeprom --placa mega` (o
+   `prueba_omni.py leer-eeprom --placa mega` si la prueba fue de tres ruedas; cualquiera de los
+   dos detecta el tipo). Baja el registro, lo guarda en `datos/` y lo analiza igual que una prueba
+   normal. Con el monitor serie basta mandar `volcar`: sale el CSV de siempre.
+
+### Qué hace al encender
+
+| Situación | Qué pasa |
+|---|---|
+| Encendida con baterías y la prueba armada | Espera 5 s (`AUTO_WAIT_MS`, LED lento) y corre la prueba **una sola vez**. Se desarma *antes* de moverse: si se corta la energía a la mitad, o la apagas y la prendes de nuevo, no la repite. |
+| Llega **cualquier byte** por el puerto serie durante la espera | Se cancela (hay computadora). La prueba sigue armada: `auto off` la quita. |
+| El arranque fue por **reset externo** (abrir el puerto desde la compu hace un reset por DTR; el botón RESET también) | No corre. Dice `# AUTO hay una prueba armada ... reset externo`. Para correrla, apaga y enciende con las baterías. |
+| Durante la prueba | **Sin watchdog de `ping`** (nadie lo manda). Sigue activa la **protección de rueda trabada** (`motivo=trabado`, y `encoder_al_reves`) y hay un **tiempo máximo total de 60 s** (`AUTO_MAX_MS`, `motivo=tiempo_maximo`). `alto` por serie también la detiene. |
+| Al terminar | Los motores quedan apagados (STBY bajo), el registro se cierra y el LED parpadea rápido. |
+
+Mientras corre en modo autónomo el firmware **no imprime nada** por serie (nadie lee, y formatear
+texto cuesta tiempo); el motivo del final queda en el registro.
+
+**Límite de la detección de computadora.** El reset externo y los bytes recibidos son indicios,
+no una prueba. No hay forma de saber si hay un cable USB solo de energía, o la Mega alimentada por
+USB sin que ningún programa abra el puerto. La regla es la tuya: *USB y baterías nunca juntos*. Además,
+algunos bootloaders borran la bandera de reset antes de que el firmware la lea; en ese caso solo
+cuenta la espera de 5 s con la cancelación por bytes. **No abras el monitor serie** cuando quieras
+que corra sola: abrirlo reinicia la Mega y la prueba no arranca.
+
+### LED de estado (pin 13)
+
+| LED | Significa |
+|---|---|
+| Parpadeo lento (1 s) | Prueba armada, esperando los 5 s |
+| Encendido fijo | Hay una prueba corriendo (también en las pruebas normales con USB) |
+| Parpadeo rápido (0.2 s) | Terminó, o falló (no arrancó, trabada, tiempo máximo). Se queda así hasta apagar |
+| Apagado | Nada armado y nada corriendo |
+
+### El registro en la EEPROM: cuánto cabe
+
+La EEPROM de la Mega tiene 4096 bytes. Los datos se guardan como **enteros escalados de 16 bits,
+sin texto**; `volcar` los convierte de vuelta al CSV de siempre (mismas columnas y mismo orden).
+
+| | Una rueda (`escalon`, `zona`, `pid`, `vueltas`) | Tres ruedas (`rueda`, `omni`, `secuencia`) |
+|---|---|---|
+| Bytes por renglón | 17 | 50 |
+| Renglones que caben (3808 B) | 224 | 76 |
+| **Si se guardara cada renglón a 25 ms** | **5.6 s** | **1.9 s** |
+| Lo que la EEPROM aguanta (escribe ~3.4 ms por byte) | un renglón cada 75 ms (1 de cada 3) | uno cada 200 ms (1 de cada 8) |
+| Cobertura real con eso | **~42 s** | **~38 s** |
+
+Respuesta a "cuántos segundos caben a 25 ms por renglón": **5.6 s (una rueda) y 1.9 s (tres ruedas)**,
+y escribir tan rápido no es posible: 17 bytes tardan unos 60 ms en la EEPROM. Por eso el registro **baja la
+frecuencia**: guarda 1 renglón de cada 3 (una rueda) o de cada 8 (tres ruedas) y, conforme se llena, va
+espaciando más (al llegar a 1/2, 3/4 y 7/8 de la memoria guarda la mitad de seguido otra vez), así una prueba larga
+como `zona` o `secuencia` cabe entera en vez de cortarse a media prueba. Con `periodo 10` son 1 de cada 7 y 1 de cada 20.
+Si aun así se llena, deja de guardar (no sobreescribe nada); el tope de 60 s de la prueba coincide con lo que el tiempo
+de 16 bits puede anotar (65 s).
+
+Lo que se pierde por ser compacto (la columna `modo` y `vbat` se recuperan del encabezado):
+
+| Dato | Resolución guardada |
+|---|---|
+| `target`, `medida`, `vx/vy/w` (ref y medidas) | 0.001 (RPS, m/s o rad/s) |
+| `p`, `i`, `d` | 0.1 de PWM (saturan en ±3276) |
+| `factor_sat` | 0.0001 |
+| `tiempo_ms` | 1 ms, hasta 65 535 |
+| `vbat` | una vez por prueba (0.01 V), no en cada renglón |
+| `d` y `pulsos` en tres ruedas | no están en ese CSV, no se guardan |
+
+**Ojo con el análisis.** Los renglones del volcado no están separados 10 o 25 ms: están separados 75 ms, 200 ms o más
+(el `# EEPROM` lo dice). `tiempo_ms` es el real, y las métricas que integran (IAE) usan ese tiempo, pero **TV PWM** y los
+ajustes de modelo suponen el periodo de control y salen distintos con menos renglones. Para medir con precisión, usa las
+pruebas con USB; el registro autónomo sirve para ver el comportamiento sin cable (si la rueda llegó, si se trabó, qué forma tiene).
+
+**Desgaste.** Cada celda aguanta ~100 000 escrituras. Cada prueba escribe una vez cada byte de datos, y el contador de
+renglones del encabezado cambia ~30 veces (una de cada 8 renglones, para poder leer una prueba cortada por falta de batería).
+Son miles de pruebas antes de preocuparse. Un byte que no cambia no se vuelve a escribir.
+
+### `volcar` y qué guarda `auto`
+
+- `auto` guarda: la prueba, `ganancias` (kp, ki, kd de **cada** rueda), `maxout`/`minout`/`umbral` y las banderas del PID,
+  `pwmmax`, `ppr`, `alpha`, `encoder`, `ruedaprueba`, `periodo`, `despues`, `omnimax`, `freno`, `signocero`, `pasocero` e
+  `invertir`/`encinvertir`. Lo demás (la trabada, el watchdog, la batería) se queda en los valores de `config.h`.
+- Al correr, parte de **los valores de fábrica** (`defecto`) y aplica esos ajustes: no depende de lo que haya quedado en la RAM.
+- `volcar` imprime `# EEPROM ...` (cuántos renglones y si la prueba terminó), el `# CONFIG` / `# AJUSTES` **de esa prueba**,
+  `# INICIO`, el encabezado, los renglones y `# FIN` con el motivo. Si la energía se cortó antes del final avisa
+  `# AVISO la prueba no termino` y solo entrega los renglones confirmados.
+  Deja esos ajustes cargados en la RAM hasta el siguiente reinicio (`defecto` los regresa).
+- El registro de la prueba anterior **se borra cuando corre la siguiente**, no al armar; si te importa, `volcar` antes. `auto`
+  te avisa si hay uno guardado.
+
+### `imu`: la MPU-6050 (opcional)
+
+`imu` escanea el bus I2C (SDA = 20, SCL = 21) y lista las direcciones que contestan. Si hay una MPU-6050 en `0x68`, muestra su
+aceleración (g) y su giro (°/s) 5 veces por segundo durante unos 4 s, y la deja dormida. Si no la encuentra, **solo lo avisa**
+(y si hay algo en `0x69`, dice que AD0 está en alto): nada más del firmware usa la IMU, así que no puede hacer fallar una prueba.
+Solo funciona con los motores parados. Antes de conectarla, lee la lista de la sección anterior (3.3 V contra los 5 V de la Mega).
+
+### Qué no pude probar sin la placa
+
+Compila sin warnings y las pruebas de la compu cubren el formato, la capacidad, el registrador (decimación, EEPROM llena, anillo
+que se desborda, conteo en el encabezado, escritura byte a byte con la EEPROM "ocupada"), `auto`/`volcar` y una prueba autónoma completa contra la
+placa simulada (sin `ping`, con trabada y con tiempo máximo). **No he corrido nada de esto en la Mega:** la EEPROM real, los
+5 s y el LED, la bandera de reset (¿la deja el bootloader?), el tiempo que tarda en enviar `volcar` y la MPU-6050 solo se
+verifican con la placa. Los scripts de Python los probé con una placa simulada a mano; el análisis de un volcado real no.
 
 ## 6. Lista de seguridad
 
@@ -413,7 +718,7 @@ python prueba_pid.py pid --robot --ppr 826 --pwm-max 255 --t1 2 --t2 1
 
 ### Paso 5: batería
 
-La placa no puede medir la batería (no hay divisor en la PCB). Mídela con el
+La placa no puede medir la batería (no hay divisor en la placa). Mídela con el
 multímetro antes de cada sesión y díselo: `bateria 8.1`. Va en la columna `vbat` de
 cada renglón, así puedes comparar pruebas de días distintos. La simulación da: las
 mismas ganancias se establecen en 1.02 s a 6 V y en 0.70 s a 8.4 V.
@@ -424,7 +729,7 @@ cuando se sintonizó (a 6 V), con la batería llena o vacía. `vpiso` (6 V) evit
 una lectura mala, o una batería muerta, suba el PWM: el factor nunca pasa de 1. Marca
 la bandera 16 (`COMPENSATED`).
 
-### Paso 6: encoder x2/x4 y periodo de 10 ms
+### Paso 6: encoder x2/x4 (x2d en la Mega) y periodo de 10 ms
 
 ```
 encoder x4
@@ -435,7 +740,8 @@ pid 6 3
 |---|---|---|---|
 | x1 (el robot) | 294 | 0.340 RPS | del PWM |
 | x2 | 588 | 0.170 RPS | del PWM |
-| x4 | 1176 | 0.085 RPS | **del encoder** |
+| x4 (ESP32) | 1176 | 0.085 RPS | **del encoder** |
+| x2d (Mega) | 588 | 0.170 RPS | **del encoder** |
 
 La columna `dir` de `# AJUSTES` dice de dónde sale el signo (`pwm` o `encoder`). En x4,
 si A/B están al revés, el PID empuja, la rueda "va para atrás" y el PID empuja más: el
@@ -581,7 +887,7 @@ Los ajustes solo se cambian con los motores parados. Durante una prueba solo se 
 |---|---|
 | `pwmmax <v>` | Tope del PWM (1–255, por defecto 180) |
 | `ppr <v>`, `alpha <v>` | Pulsos por vuelta (x1) y filtro del encoder |
-| `encoder x1\|x2\|x4` | Modo de conteo (x4 = dirección del encoder) |
+| `encoder x1\|x2\|x2d\|x4` | Modo de conteo (x4 = dirección del encoder, solo ESP32; x2d = dirección del encoder, solo Mega) |
 | `periodo 10\|25` | Periodo de control en ms |
 | `freno 0\|1` | Con PWM 0: libre (IN1=IN2=L, como el robot) o freno (IN1=IN2=H) |
 | `despues <ms>` | Reposo al final de cada prueba (100–10000, por defecto 500) |
@@ -592,6 +898,15 @@ Los ajustes solo se cambian con los motores parados. Durante una prueba solo se 
 | `omnimax <rps>` | RPS máximas por rueda al escalar en `omni` (por defecto 4) |
 | `signocero 0\|1` | Con PWM 0: signo "+" como el robot (0) o el último signo (1) |
 | `pasocero 0\|1` | Pasar por 0 antes de invertir sin canal B (por defecto 1) |
+
+**Mega: modo autónomo e IMU** (sección 5d; solo con los motores parados)
+
+| Comando | Qué hace |
+|---|---|
+| `auto <prueba> [parámetros]` | Guarda en la EEPROM la prueba (`escalon`, `zona`, `pid`, `vueltas`, `rueda`, `omni`, `secuencia`) y los ajustes actuales; corre una vez, sola, al encender sin USB |
+| `auto estado` / `auto off` | Muestra lo guardado / desarma |
+| `volcar` | Manda el registro de la última prueba autónoma, con el CSV de siempre |
+| `imu` | Escanea el I2C y muestra la MPU-6050 unos segundos |
 
 **Batería y protección**
 
@@ -653,34 +968,45 @@ los borres.
 
 Un renglón de tres ruedas tiene ~160 caracteres. A 10 ms son ~16 000 caracteres por
 segundo y 115200 baudios solo da ~11 500. `platformio.ini`, `config.h` y los dos scripts
-usan 921600. El CP2102N de la PCB lo aguanta sin problema.
+usan 921600. Con USB nativo la velocidad en baudios es solo nominal, pero se mantiene por compatibilidad con los scripts.
+La Mega usa **500000** (921600 tiene demasiado error a 16 MHz); ver la sección 5c.
 
 ## 13. Discrepancias que siguen abiertas
 
 | Qué | Lo que hay | Qué hice |
 |---|---|---|
-| Placa | `sketch.yaml` del robot dice ESP32-C6; la PCB es S3 | Este firmware es S3. Revisar el del robot. |
+| Placa | `sketch.yaml` del robot dice ESP32-C6; la placa nueva es S3 SuperMini | Este firmware es S3. Revisar el del robot. |
 | Pulsos por vuelta | Hoja: 7 × 42 = **294**. `robot_camion/Constants.hpp:5`: `ENCODER_RESOLUTION = 826.0f`, sin explicación (826 = 7 × 118, como si la caja fuera 1:118) | 294 por defecto. El Paso 2 lo resuelve. |
 | RPM máximas | Hoja: 530 RPM a 6 V. `robot.py`: `MAX_RPM = 440` | Copio 440 en la cinemática, para que el firmware dé lo mismo que el simulador. Con 530, todas las velocidades máximas suben ×1.20. |
 | Radios | `robot.py` pregunta por qué R = 0.026 y L = 0.0375 + 0.0025/2 | Copiados tal cual. Pendiente medirlos en el robot / CAD. |
 | Ángulos | (90, 180, 270), "¿son los del robot real?" | Copiados. Emi está cambiando el CAD: si cambian, regenerar casos (sección 4). |
-| Regulador | Dijiste AP63205; la PCB tiene un MINI-360 (5 V) y un SGM2212-3.3 | Nada; confirmar cuál va. |
-| IMU | MPU6050 no está en la PCB: va por el conector I2C U14 | Pines en `config.h`, sin usar. |
-| Batería | No hay divisor en la PCB | `bateria <V>` a mano. `PIN_BATTERY_ADC = -1`. |
-| PSRAM | Un módulo R8 (PSRAM octal) usa GPIO35–37 | Si es R8, los encoders de B y C no funcionan. Confirmar el módulo. |
+| IMU | MPU-6050 por I2C (GPIO35/36), confirmado en el esquemático | Pines en `config.h`, sin usar. |
+| Regulador | Esquemático: MC7805 (5 V a VBUS) y "Mini 560" (3V3). Un 5 V a VBUS junto con USB conectado puede alimentar dos fuentes a la vez | No conectes USB con el switch encendido hasta confirmarlo. |
+| Batería | No hay divisor en la placa | `bateria <V>` a mano. `PIN_BATTERY_ADC = -1`. |
+| PSRAM | Un módulo con PSRAM octal usa GPIO33–37 | Fallarían IN1/IN2 de la rueda C y el I2C. Confirmar el módulo. |
+| Mega: VM de los drivers | Driver 1 a 7.4 V y driver 2 a 6 V | Solo documentado. El firmware no distingue voltajes por driver; `compensar` usa uno solo (déjalo apagado). |
+| Mega: MPU-6050 | Módulo a 3.3 V, Mega a 5 V | No se usa en estas pruebas. Antes de conectarlo, convertidor de nivel I2C (sección 5c). |
 | Corriente de bloqueo | Hoja: ≤ 0.65 A a 6 V (mi simulación suponía 1.0 A) | ~0.91 A a 8.4 V < 1.2 A del TB6612. Medirla (sección 6). |
 
 ## 14. Si algo falla
 
 | Síntoma | Qué revisar |
 |---|---|
-| El monitor no muestra nada | 921600 baudios (`monitor_speed`). Cable USB con datos. |
-| Ningún motor se mueve | STBY (IO7). Batería conectada. Pines en `config.h`. |
+| El monitor no muestra nada | Puerto `usbmodem` correcto. Cable USB con datos. Firmware compilado con los flags USB-CDC. |
+| Ningún motor se mueve | STBY (GPIO8). Batería conectada. Pines en `config.h`. |
 | `# AVISO ... trabado` | Rueda trabada, encoder desconectado, o zona muerta > 100. |
 | `motivo=encoder_al_reves` | En x4, A/B al revés o motor invertido: `encinvertir <i> 1`. |
 | `# AVISO se perdieron N renglones` | La compu no lee tan rápido: cierra otros programas, o usa `periodo 25`. |
 | `# AVISO watchdog` | A mano: `watchdog 10000`. Con el script: el cable USB. |
-| `medida` siempre en 0 pero gira | Cable del encoder, pines en `config.h`, módulo R8 (GPIO35–37). |
+| `medida` siempre en 0 pero gira | Cable del encoder, pines en `config.h`, módulo con PSRAM octal (GPIO33–37). |
 | `encoder x4` dice que falta el canal B | `enc_b` de alguna rueda en `config.h` es -1. |
+| (Mega) El monitor muestra basura | Velocidad: el monitor debe ir a **500000** (`pio device monitor -e mega`). |
+| (Mega) El script no contesta al abrir | La Mega se reinicia al abrir el puerto: usa `--placa mega` (espera 2 s) y no tengas el monitor abierto. |
+| (Mega) `encoder x4` da `# ERROR` | Es normal: en la Mega usa `x2d` (dirección del encoder) o `x2`. |
+| (Mega) `# AVISO se perdieron N renglones` | El enlace o el formateo no alcanzan: `periodo 25`, o menos decimales en `telemetria_formato.cpp`. |
+| (Mega) Encendí con baterías y no corrió la prueba | ¿`auto estado` dice armada? ¿El arranque fue por reset externo (botón, o abriste el monitor)? Apaga y enciende con las baterías, sin USB. |
+| (Mega) `volcar` dice `no hay datos` | La prueba no llegó a empezar (¿se canceló por bytes en el puerto?) o es de otra placa. Mira el LED: lento = esperó, fijo = corrió. |
+| (Mega) `volcar` dice `la prueba no termino` | Se cortó la energía a media prueba: solo salen los renglones confirmados. |
+| (Mega) Los motores chillan | El PWM no está a 31 kHz: ¿se usó otro pin que no sea 5, 6 o 7? |
 | La placa no contesta al script | Firmware cargado, `--puerto`, monitor de pio cerrado. |
 | El robot se tuerce en `omni` | Primero en el aire: si ahí no se tuerce, es tracción. Si sí, revisa el sentido de cada rueda (Paso 7) y compara sus Ki. |

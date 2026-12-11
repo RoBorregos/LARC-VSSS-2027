@@ -18,7 +18,7 @@
 
 namespace control {
 
-enum class VoltageSource : uint8_t { Assumed, Manual, ADC };
+enum class VoltageSource : uint8_t { Assumed, Manual, Adc };   // "Adc", not "ADC": avr/io.h defines ADC as a macro
 const char* sourceName(VoltageSource f);   // "supuesto" / "manual" / "adc"
 
 class Battery {

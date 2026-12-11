@@ -26,4 +26,12 @@ namespace cores {
 // Creates the queues, the two tasks and the timer. Call it at the end of setup().
 bool init(TestRunner& tests);
 
+#ifdef __AVR__
+// Arduino Mega (nucleos_avr.cpp): there are no tasks, so loop() calls this all the time.
+void poll();
+// How many bytes have come in on the serial port since boot (the autonomous mode uses it to
+// notice a computer).
+uint32_t rxCount();
+#endif
+
 }  // namespace cores

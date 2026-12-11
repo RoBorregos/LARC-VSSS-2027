@@ -12,6 +12,7 @@
 
 #include <unity.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
@@ -290,8 +291,281 @@ void test_stall_limit() {
   TEST_ASSERT_FLOAT_WITHIN(0.4f, 5.0f, static_cast<float>(c.at(3290, "rps_medida")));
 }
 
+
+// ---------------------------------------------------------------------------
+// "trabadoaccion limitar" in the open-loop tests (escalon, zona, vueltas) and in pid.
+// The wheel never produces a pulse (SimOptions stall), like a motor with no battery.
+// ---------------------------------------------------------------------------
+
+// What the driver was really told: duty with the sign of the direction pins.
+int appliedPwm(SimulatedBoard& p, int i) {
+  const auto& n = p.motor(i).levels();
+  if (n.duty == 0) return 0;
+  const bool forward = (n.in1 != p.wheel(i).motorInverted());
+  return forward ? static_cast<int>(n.duty) : -static_cast<int>(n.duty);
+}
+
+SimOptions noPulses() {
+  SimOptions o;
+  o.stall_wheel = 0;              // = ruedaprueba 0: the wheel the single-wheel tests drive
+  o.stall_from_ms = 0;
+  o.stall_until_ms = 600000;
+  return o;
+}
+
+// One control row of the single-wheel CSV, plus what the driver had at that tick.
+struct Sample {
+  double t_ms;
+  double target;
+  int pwm;          // the "pwm" column
+  double i_term;    // the "i" column
+  int flags;
+  int applied;      // what the driver got
+};
+
+struct Trace {
+  std::vector<Sample> rows;
+  std::string text;
+};
+
+// Types `command`, ticks (5 ms each, "ping" every 200 ms) until the test ends or max_ms
+// goes by, and records every CSV row together with the driver's PWM at that moment.
+Trace traceTest(SimulatedBoard& p, const std::string& command, uint32_t max_ms) {
+  Trace tr;
+  p.takeOutput();
+  p.send(command);
+  const uint32_t t0 = p.timeMs();
+  for (int n = 0; p.timeMs() - t0 < max_ms; ++n) {
+    if (n % 40 == 39) p.send("ping");
+    p.tick();
+    const std::string out = p.takeOutput();
+    tr.text += out;
+    std::istringstream in(out);
+    std::string l;
+    while (std::getline(in, l)) {
+      if (l.empty() || l[0] == '#' || l.rfind("tiempo_ms", 0) == 0) continue;
+      const auto f = splitCsv(l);
+      if (f.size() != 11) continue;   // tiempo_ms,modo,target_rps,pulsos,rps_medida,pwm,p,i,d,vbat,banderas
+      Sample s{};
+      s.t_ms = std::strtod(f[0].c_str(), nullptr);
+      s.target = std::strtod(f[2].c_str(), nullptr);
+      s.pwm = std::atoi(f[5].c_str());
+      s.i_term = std::strtod(f[7].c_str(), nullptr);
+      s.flags = std::atoi(f[10].c_str());
+      s.applied = appliedPwm(p, 0);
+      tr.rows.push_back(s);
+    }
+    if (!p.tests().running()) break;
+  }
+  return tr;
+}
+
+void setLimitar(SimulatedBoard& p) {
+  cmd(p, "trabado 300");
+  cmd(p, "trabadopwm 80");
+  TEST_ASSERT_TRUE(contains(cmd(p, "trabadoaccion limitar"), "# OK"));
+}
+
+constexpr int FLAG_LIMITED = 1;
+
+// The first row where the wheel is flagged stuck and limited (-1 if none).
+int firstLimited(const Trace& tr) {
+  for (size_t k = 0; k < tr.rows.size(); ++k) {
+    if (tr.rows[k].flags & FLAG_LIMITED) return static_cast<int>(k);
+  }
+  return -1;
+}
+
+// 1) escalon 150 1000 + limitar: 150 until the stall is detected, then 80, and it ends "fin".
+void test_escalon_limitar_baja_pwm() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  setLimitar(p);
+  const Trace tr = traceTest(p, "escalon 150 1000", 4000);
+  int first_pwm = 0;
+  for (const auto& r : tr.rows) {
+    if (r.pwm != 0) { first_pwm = r.pwm; break; }
+  }
+  TEST_ASSERT_EQUAL(150, first_pwm);
+  // Until 300 ms after the PWM starts (the stall time) the driver gets 150...
+  double t_start = -1.0;
+  for (const auto& r : tr.rows) {
+    if (r.applied == 150) { t_start = r.t_ms; break; }
+  }
+  TEST_ASSERT_TRUE(t_start >= 0);
+  for (const auto& r : tr.rows) {
+    if (r.t_ms < t_start + 250) {
+      TEST_ASSERT_EQUAL(0, r.flags & FLAG_LIMITED);
+      TEST_ASSERT_TRUE(r.applied == 0 || r.applied == 150);
+    }
+  }
+  // ...then 80, in the driver and in the CSV, with the stuck flag up.
+  const int k = firstLimited(tr);
+  TEST_ASSERT_TRUE(k >= 0);
+  int limited_rows = 0;
+  for (size_t j = k; j < tr.rows.size(); ++j) {
+    if (tr.rows[j].target == 0.0 && tr.rows[j].applied == 0) continue;   // the rest after the step
+    if (tr.rows[j].applied == 0) continue;
+    TEST_ASSERT_EQUAL(80, tr.rows[j].applied);
+    TEST_ASSERT_EQUAL(80, tr.rows[j].pwm);
+    TEST_ASSERT_TRUE(tr.rows[j].flags & FLAG_LIMITED);
+    ++limited_rows;
+  }
+  TEST_ASSERT_TRUE(limited_rows > 10);
+  TEST_ASSERT_TRUE(contains(tr.text, "limito el PWM a 80"));
+  TEST_ASSERT_TRUE(contains(tr.text, "motivo=fin"));
+  TEST_ASSERT_FALSE(contains(tr.text, "motivo=trabado"));
+}
+
+// 2) The same with -150: the sign is kept (-80).
+void test_escalon_limitar_negativo() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  setLimitar(p);
+  const Trace tr = traceTest(p, "escalon -150 1000", 4000);
+  const int k = firstLimited(tr);
+  TEST_ASSERT_TRUE(k >= 0);
+  int limited_rows = 0;
+  for (size_t j = k; j < tr.rows.size(); ++j) {
+    if (tr.rows[j].applied == 0) continue;
+    TEST_ASSERT_EQUAL(-80, tr.rows[j].applied);
+    TEST_ASSERT_EQUAL(-80, tr.rows[j].pwm);
+    ++limited_rows;
+  }
+  TEST_ASSERT_TRUE(limited_rows > 10);
+  TEST_ASSERT_TRUE(contains(tr.text, "motivo=fin"));
+}
+
+// 3) Regression: "apagar" (the default) still cuts everything and ends "trabado".
+void test_escalon_apagar_sin_cambios() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  cmd(p, "trabado 300");
+  const Trace tr = traceTest(p, "escalon 150 1000", 4000);
+  TEST_ASSERT_TRUE(contains(tr.text, "motivo=trabado"));
+  TEST_ASSERT_FALSE(contains(tr.text, "limito el PWM"));
+  TEST_ASSERT_EQUAL(0, firstLimited(tr) >= 0 ? 1 : 0);
+  TEST_ASSERT_EQUAL(0, appliedPwm(p, 0));
+  TEST_ASSERT_TRUE(motorCoasting(p, 0));
+  TEST_ASSERT_FALSE(p.stby());
+}
+
+// 4) Below the stall PWM (100) the wheel is never "stuck": 80 stays 80.
+void test_escalon_bajo_umbral_no_traba() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  setLimitar(p);
+  const Trace tr = traceTest(p, "escalon 80 1000", 4000);
+  TEST_ASSERT_EQUAL(-1, firstLimited(tr));
+  int at_80 = 0;
+  for (const auto& r : tr.rows) {
+    TEST_ASSERT_TRUE(r.pwm == 0 || r.pwm == 80);
+    TEST_ASSERT_EQUAL(r.pwm, r.applied);
+    if (r.pwm == 80) ++at_80;
+  }
+  TEST_ASSERT_TRUE(at_80 > 20);
+  TEST_ASSERT_TRUE(contains(tr.text, "motivo=fin"));
+  TEST_ASSERT_FALSE(contains(tr.text, "trabado:"));
+}
+
+// 5) zona: once the stall is detected no step of the sweep goes above 80.
+void test_zona_limitar() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  setLimitar(p);
+  const Trace tr = traceTest(p, "zona 5 50", 5000);
+  const int k = firstLimited(tr);
+  TEST_ASSERT_TRUE(k >= 0);
+  int after = 0;
+  for (size_t j = k; j < tr.rows.size(); ++j) {
+    TEST_ASSERT_TRUE(std::abs(tr.rows[j].applied) <= 80);
+    TEST_ASSERT_TRUE(std::abs(tr.rows[j].pwm) <= 80);
+    ++after;
+  }
+  TEST_ASSERT_TRUE(after > 10);
+  // Before the stall the sweep did climb to the threshold.
+  int peak = 0;
+  for (int j = 0; j < k; ++j) peak = std::max(peak, std::abs(tr.rows[j].applied));
+  TEST_ASSERT_TRUE(peak >= 100);
+}
+
+// 6) vueltas: the driver gets 80 after the stall.
+void test_vueltas_limitar() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  setLimitar(p);
+  const Trace tr = traceTest(p, "vueltas 3 150", 3000);
+  const int k = firstLimited(tr);
+  TEST_ASSERT_TRUE(k >= 0);
+  int limited_rows = 0;
+  for (size_t j = k; j < tr.rows.size(); ++j) {
+    TEST_ASSERT_EQUAL(80, tr.rows[j].applied);
+    TEST_ASSERT_EQUAL(80, tr.rows[j].pwm);
+    ++limited_rows;
+  }
+  TEST_ASSERT_TRUE(limited_rows > 10);
+}
+
+// 7) Regression: pid already limited to 80 and froze the integral. It still does.
+void test_pid_limitar_regresion() {
+  SimulatedBoard p(noPulses());
+  p.start();
+  setLimitar(p);
+  const Trace tr = traceTest(p, "pid 3 0 1500 200", 3000);
+  const int k = firstLimited(tr);
+  TEST_ASSERT_TRUE(k >= 0);
+  int limited_rows = 0;
+  const double frozen = tr.rows[k].i_term;
+  for (size_t j = k; j < tr.rows.size(); ++j) {
+    if (!(tr.rows[j].flags & FLAG_LIMITED) || tr.rows[j].target == 0.0) continue;   // not the rest at the end
+    TEST_ASSERT_EQUAL(80, tr.rows[j].applied);
+    TEST_ASSERT_EQUAL(80, tr.rows[j].pwm);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, static_cast<float>(frozen), static_cast<float>(tr.rows[j].i_term));
+    ++limited_rows;
+  }
+  TEST_ASSERT_TRUE(limited_rows > 10);
+}
+
+// 8) The "pwm" column is what the driver got, on every row (escalon, pid, vueltas).
+void test_telemetria_pwm_es_el_aplicado() {
+  const char* tests[] = {"escalon 150 1000", "pid 3 0 1500 200", "vueltas 3 150"};
+  for (const char* t : tests) {
+    SimulatedBoard p(noPulses());
+    p.start();
+    setLimitar(p);
+    const Trace tr = traceTest(p, t, 2500);
+    TEST_ASSERT_TRUE(tr.rows.size() > 20);
+    for (const auto& r : tr.rows) {
+      if (r.pwm != r.applied) TEST_FAIL_MESSAGE(t);
+    }
+  }
+}
+
 // x4 with A/B swapped: positive feedback; the firmware catches it and stops.
 // "encinvertir 0 1" fixes it.
+// x2d (the Mega's mode): both edges of A, signed by B. The wheel reaches its target
+// like in x4, and it is refused when channel B is not wired.
+void test_x2d_signed_mode() {
+  {
+    SimulatedBoard p;
+    p.start();
+    TEST_ASSERT_TRUE(contains(cmd(p, "encoder x2d"), "# OK encoder=x2d dir=encoder"));
+    TEST_ASSERT_TRUE(contains(cmd(p, "config"), "encoder=x2d"));
+    cmd(p, "pid 3 0 2000 200");
+    TEST_ASSERT_TRUE(p.runUntilEnd(5000, true));
+    TEST_ASSERT_TRUE(contains(p.allOutput(), "motivo=fin"));
+    TEST_ASSERT_FLOAT_WITHIN(0.25f, 3.0f, static_cast<float>(readCsv(p.allOutput()).at(2290, "rps_medida")));
+  }
+  {
+    SimOptions opts;
+    opts.has_channel_b = false;
+    SimulatedBoard q(opts);
+    q.start();
+    TEST_ASSERT_TRUE(contains(cmd(q, "encoder x2d"), "# ERROR ese modo no existe"));
+    TEST_ASSERT_TRUE(contains(cmd(q, "config"), "encoder=x1"));
+  }
+}
+
 void test_x4_ab_swapped() {
   SimOptions opts;
   opts.ab_swapped[0] = true;
@@ -495,6 +769,7 @@ int main(int, char**) {
   RUN_TEST(test_stall_shuts_everything_down);
   RUN_TEST(test_stall_limit);
   RUN_TEST(test_x4_ab_swapped);
+  RUN_TEST(test_x2d_signed_mode);
   RUN_TEST(test_reversed_motor_invisible_in_x1);
   RUN_TEST(test_reverse_goes_through_zero);
   RUN_TEST(test_omni_forward);
@@ -504,5 +779,13 @@ int main(int, char**) {
   RUN_TEST(test_brake);
   RUN_TEST(test_open_step);
   RUN_TEST(test_dead_zone);
+  RUN_TEST(test_escalon_limitar_baja_pwm);
+  RUN_TEST(test_escalon_limitar_negativo);
+  RUN_TEST(test_escalon_apagar_sin_cambios);
+  RUN_TEST(test_escalon_bajo_umbral_no_traba);
+  RUN_TEST(test_zona_limitar);
+  RUN_TEST(test_vueltas_limitar);
+  RUN_TEST(test_pid_limitar_regresion);
+  RUN_TEST(test_telemetria_pwm_es_el_aplicado);
   return UNITY_END();
 }
