@@ -24,3 +24,7 @@ secrets.h
 
 # --- Generated output ---
 *.log
+
+# --- ROS 2 (colcon) ---
+install/
+log/
