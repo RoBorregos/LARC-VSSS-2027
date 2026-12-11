@@ -32,6 +32,8 @@ towards +x):
 - Origin at the field center.
 - x along the field length, y along the width.
 - theta counterclockwise from +x.
+- +x points towards a fixed goal (TODO: which one, with vision).
+- +y is +x rotated 90° counterclockwise, seen from the camera (above the field).
 
 Strategy converts from its team perspective to the field frame before
 publishing (like `command_to_field` in `software/vsss/world.py`), so control
