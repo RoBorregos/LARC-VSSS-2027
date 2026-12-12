@@ -15,10 +15,11 @@ from rsoccer_gym.Render import COLORS, VSSRobot
 from rsoccer_gym.Render import Ball as BallDrawing
 from rsoccer_gym.vss.vss_gym_base import VSSBaseEnv
 
+from . import control
 from . import robot as rb
 from .render import draw_aruco_robot
 from .simulator import RSimVSSMixed
-from .world import build_world, command_to_field
+from .world import Target, build_world, command_to_field
 
 
 class MatchVSS(VSSBaseEnv):
@@ -64,11 +65,16 @@ class MatchVSS(VSSBaseEnv):
 
     # ---------- the 4 methods that VSSBaseEnv asks us for ----------
     def _get_commands(self, actions):
-        """actions = {'blue': [Command, ...], 'yellow': [Command, ...]}"""
+        """actions = {'blue': [Target | Command, ...], 'yellow': [Target | Command, ...]}"""
         orders = []
-        for team, commands in actions.items():
+        for team, team_actions in actions.items():
             yellow = team == "yellow"
             robots = self.frame.robots_yellow if yellow else self.frame.robots_blue
+            # 0. position control: each Target becomes a Command (Commands pass untouched)
+            mine = {r.id: r for r in self.world(team).mine}
+            commands = [control.follow(mine[a.id], a, self.omni[team])
+                        if isinstance(a, Target) else a
+                        for a in team_actions]
             for c in commands:
                 c = command_to_field(c, yellow)                                 # 1. undo the rotation
                 vx_g, vy_g = self._limit_acceleration(team, c.id, c.vx, c.vy)   # 2. smooth it

@@ -10,7 +10,7 @@ theta -> theta + 180.
 
 # What do these libraries do?
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 
 @dataclass
@@ -52,6 +52,25 @@ class Command:
     vx: float = 0.0
     vy: float = 0.0
     w: float = 0.0
+
+
+@dataclass
+class Target:
+    """
+    Goal for one robot: WHERE it should go. Position control (vsss.control)
+    decides HOW to get there and turns it into a Command.
+    Same frame as World: my team's perspective (I attack towards +x).
+    The angle is in RADIANS (unlike Thing.theta, which is still in degrees).
+    Mirrors the ROS message vsss_msgs/msg/Target:
+      theta=None     <->  has_theta=false
+      max_speed=None <->  max_speed=0
+    """
+    id: int
+    x: float                         # m, team perspective (like Thing)
+    y: float                         # m
+    theta: Optional[float] = None    # rad, counterclockwise; None = keep current heading
+    pass_through: bool = False       # True = don't slow down near this point
+    max_speed: Optional[float] = None  # m/s; None = control's default
 
 
 # What does the : after the parameter do?
