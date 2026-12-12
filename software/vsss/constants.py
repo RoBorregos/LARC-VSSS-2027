@@ -9,8 +9,7 @@ them in the simulator (and recompile) or in the firmware, change them here too.
 By team decision, it also holds the basic strategy's parameters, even though
 no other subsystem uses them.
 
-Tuning gains (V_MAX, W_MAX, KP, ...) do NOT belong here: they live in the
-module that uses them.
+Also by team decision, it holds position control's gains (V_MAX, W_MAX, KP, ...).
 """
 import math
 
@@ -60,3 +59,16 @@ DEFENDER_BALL_FRACTION = 0.4  # defender position as fraction of my goal -> ball
 DEFENDER_MAX_X_M = -0.1  # max x the defender may reach (keeps it in my own half)
 GOALIE_GOAL_LINE_OFFSET_M = 0.07  # goalkeeper's x offset in front of my goal line
 GOALIE_LOOK_DEG = 90  # goalkeeper's heading (looks along +y, across the goal)
+
+# --- Control: position ---
+# Tuning parameters of position control (vsss/control), owned by the control
+# area; to be tuned on the real robot.
+
+V_MAX = 0.8      # m/s
+W_MAX = 8.0      # rad/s
+# What does a proportional controller do, and what happens if KP is too big?
+KP = 4.0         # position gain: (m/s) for each meter of error
+KP_ANG = 6.0     # angle gain: (rad/s) for each radian of error
+# Below this distance the robot is considered at the target and gets zero
+# linear speed.
+GO_TO_STOP_DIST_M = 1e-3
