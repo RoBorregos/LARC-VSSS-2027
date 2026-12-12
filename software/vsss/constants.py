@@ -6,6 +6,9 @@ The robot values MUST match the ones in rSim/src/robosim/vssconfig.h (team
 fork Roborregos-VSSS2-2027/rSim) and the firmware's config.h. If you change
 them in the simulator (and recompile) or in the firmware, change them here too.
 
+By team decision, it also holds the basic strategy's parameters, even though
+no other subsystem uses them.
+
 Tuning gains (V_MAX, W_MAX, KP, ...) do NOT belong here: they live in the
 module that uses them.
 """
@@ -44,3 +47,16 @@ ROBOT_MAX_SIZE_M = 0.08  # (§3.2)
 MARKER_ARUCO_SIZE_M = 0.070  # ArUco marker itself (§4)
 MARKER_MARGIN_M = 0.005  # white margin around the ArUco (§4)
 MARKER_TOTAL_SIZE_M = 0.080  # ArUco + margin on both sides (§4)
+
+# --- Strategy: basic ---
+
+STRIKER_ID = 0  # robot id that plays striker
+DEFENDER_ID = 1  # robot id that plays defender (any other id is the goalkeeper)
+SHOT_Y_OFFSET_M = 0.12  # y offset of the shot from the rival goal's center
+STRIKER_BEHIND_BALL_M = 0.08  # distance behind the ball where the striker aligns
+STRIKER_ALIGNED_TOL_M = 0.05  # max distance to the 'behind' point to count as aligned
+STRIKER_PUSH_PAST_BALL_M = 0.10  # how far past the ball the striker pushes once aligned
+DEFENDER_BALL_FRACTION = 0.4  # defender position as fraction of my goal -> ball (dimensionless)
+DEFENDER_MAX_X_M = -0.1  # max x the defender may reach (keeps it in my own half)
+GOALIE_GOAL_LINE_OFFSET_M = 0.07  # goalkeeper's x offset in front of my goal line
+GOALIE_LOOK_DEG = 90  # goalkeeper's heading (looks along +y, across the goal)
