@@ -8,15 +8,13 @@ import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
 
-# CHECK: Make sure the package/module name matches your folder inside software/ros2_ws/src
-# (for example, vsss_comm -> from vsss_comm.constants import ...).
-from vsss_comm.constants import (
-    DEFAULT_PORT,
+# Shared with the rest of the team code: the `vsss` package (software/) must be
+# installed in the Python environment ROS 2 runs with (`pip install -e software`).
+from vsss.constants import (
     LOCAL_LISTEN_PORT,
     ROBOT_ENDPOINTS,
     ROBOT_IDS,
     SOCKET_BUFFER_SIZE,
-    SOCKET_TIMEOUT_S,
     STATE_PACKET_SIZE,
 )
 
@@ -31,11 +29,10 @@ class MultiRobotUDPClient:
         self._connect()
 
     def _connect(self) -> None:
-        """Create and bind the UDP socket."""
+        """Create and bind the UDP socket in non-blocking mode."""
         try:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.sock.bind(("", self.local_port))
-            self.sock.settimeout(SOCKET_TIMEOUT_S)
             self.sock.setblocking(False)
         except socket.error as exc:
             print(f"[UDP] Socket setup error: {exc}")
@@ -112,7 +109,7 @@ class VSSSUDPNode(Node):
             )
             self.get_logger().info(f"Subscribed to {topic_name}")
 
-        self.udp_client = MultiRobotUDPClient(ROBOT_ENDPOINTS, DEFAULT_PORT)
+        self.udp_client = MultiRobotUDPClient(ROBOT_ENDPOINTS, LOCAL_LISTEN_PORT)
         self.create_timer(0.02, self._rx_timer_callback)
 
     def _cmd_callback(self, robot_id: int, msg: Twist) -> None:
