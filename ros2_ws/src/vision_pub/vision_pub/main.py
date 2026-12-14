@@ -7,25 +7,21 @@ Controles en la ventana:
   q  salir
 """
 from pathlib import Path
+from ament_index_python.packages import get_package_share_directory
 
 import cv2 as cv
 import yaml
 
-from detectores import (
+from vision_pub.detectores import (
     _crear_detector_aruco,
     detectar_aruco,
     detectar_color,
     detectar_formas,
     mascara_hsv,
 )
-
-CARPETA = Path(__file__).resolve().parent
-ARCHIVO_CONFIG = CARPETA / 'thresholds-vision.yaml'
+ARCHIVO_CONFIG = Path(get_package_share_directory('vision_pub')) / 'thresholds-vision.yaml'
 
 VENTANA = 'Vision'
-
-if __name__ == '__main__':
-    main()
 
 VENTANA_MASCARA = 'Mascara'
 
@@ -126,7 +122,3 @@ def main():
     finally:
         cap.release()
         cv.destroyAllWindows()
-
-
-if __name__ == '__main__':
-    main()
