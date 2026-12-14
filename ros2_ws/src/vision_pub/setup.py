@@ -10,6 +10,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/vision_pub', ['vision_pub/thresholds-vision.yaml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
