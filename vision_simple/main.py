@@ -110,14 +110,9 @@ def main():
             umbrales = leer_umbrales()
             mask = mascara_hsv(hsv, umbrales)
 
-            for x0, y0, x1, y1, id_marcador in detectar_aruco(detectar_marcadores, gris):
-                dibujar(frame, (x0, y0, x1, y1), 'aruco', str(id_marcador))
-
-            for det in detectar_color(mask, config['area_min'], config['label']):
-                dibujar(frame, det[:4], 'color', det[4])
-
-            for det in detectar_formas(mask, config['area_min'], config['circularidad_min']):
-                dibujar(frame, det[:4], 'shape', det[4])
+            objetos, mask = detectar_objetos(frame, umbrales, config, detectar_marcadores)
+            for x0, y0, x1, y1, fuente, texto in objetos:
+                dibujar(frame, (x0, y0, x1, y1), fuente, texto)
 
             cv.imshow(VENTANA, frame)
             cv.imshow(VENTANA_MASCARA, mask)
