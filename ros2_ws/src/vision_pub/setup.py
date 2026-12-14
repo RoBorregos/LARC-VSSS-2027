@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='zayboushin',
     maintainer_email='leo.ar2025@gmail.com',
-    description='TODO: Package description',
+    description='Vision Publisher Package',
     license='TODO: License declaration',
     extras_require={
         'test': [
@@ -24,6 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'vision_talker = vision_pub.vision_node:main',
         ],
     },
 )
