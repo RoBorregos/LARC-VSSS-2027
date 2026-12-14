@@ -13,11 +13,21 @@ class vision_talker(Node):
         self.i = 0
 
     def timer_callback(self):
+        ok, frame = self.cap.read()
+        if not ok:
+            self.get_logger().warn('Frame no disponible')
+            return
+
+        objetos, _ = detectar_objetos(frame, self.umbrales, self.config,
+                                    self.detectar_marcadores)
+        lista = [
+            {'tipo': fuente, 'texto': texto, 'bbox': [x0, y0, x1, y1],
+            'centro': [(x0 + x1) // 2, (y0 + y1) // 2]}
+            for x0, y0, x1, y1, fuente, texto in objetos
+        ]
         msg = String()
-        msg.data = 'Hello World: %d' % self.i
+        msg.data = json.dumps({'objetos': lista})
         self.publisher_.publish(msg)
-        self.get_logger().info('Publishing: "%s"' % msg.data)
-        self.i += 1
 
 
 def main(args=None):
