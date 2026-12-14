@@ -3,11 +3,10 @@ from rclpy.node import Node
 
 from std_msgs.msg import String
 
-
-class vision_publisher(Node):
+class vision_talker(Node):
 
     def __init__(self):
-        super().__init__('vision_publisher')
+        super().__init__('vision_talker')
         self.publisher_ = self.create_publisher(String, 'topic', 10)
         timer_period = 0.5  # seconds
         self.timer = self.create_timer(timer_period, self.timer_callback)
@@ -24,14 +23,14 @@ class vision_publisher(Node):
 def main(args=None):
     rclpy.init(args=args)
 
-    vision_publisher = vision_publisher()
+    vision_talker = vision_talker()
 
-    rclpy.spin(vision_publisher)
+    rclpy.spin(vision_talker)
 
     # Destroy the node explicitly
     # (optional - otherwise it will be done automatically
     # when the garbage collector destroys the node object)
-    vision_publisher.destroy_node()
+    vision_talker.destroy_node()
     rclpy.shutdown()
 
 

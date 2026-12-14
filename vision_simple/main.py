@@ -23,6 +23,10 @@ CARPETA = Path(__file__).resolve().parent
 ARCHIVO_CONFIG = CARPETA / 'thresholds-vision.yaml'
 
 VENTANA = 'Vision'
+
+if __name__ == '__main__':
+    main()
+
 VENTANA_MASCARA = 'Mascara'
 
 # Color de dibujo (BGR) por fuente de detección
@@ -34,6 +38,21 @@ CLAVES_HSV = [
     ('smin', 'S min', 255), ('smax', 'S max', 255),
     ('vmin', 'V min', 255), ('vmax', 'V max', 255),
 ]
+
+def detectar_objetos(frame, umbrales, config, detectar_marcadores):
+    """Devuelve (lista de (x0, y0, x1, y1, fuente, texto), mascara). Sin GUI."""
+    hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
+    gris = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+    mask = mascara_hsv(hsv, umbrales)
+
+    objetos = []
+    for x0, y0, x1, y1, id_marcador in detectar_aruco(detectar_marcadores, gris):
+        objetos.append((x0, y0, x1, y1, 'aruco', str(id_marcador)))
+    for det in detectar_color(mask, config['area_min'], config['label']):
+        objetos.append((*det[:4], 'color', det[4]))
+    for det in detectar_formas(mask, config['area_min'], config['circularidad_min']):
+        objetos.append((*det[:4], 'shape', det[4]))
+    return objetos, mask
 
 
 def cargar_config():
