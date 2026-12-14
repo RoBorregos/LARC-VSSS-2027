@@ -1,6 +1,6 @@
 import rclpy
 from rclpy.node import Node
-
+from main import detectar_objetos
 from std_msgs.msg import String
 
 class vision_talker(Node):
