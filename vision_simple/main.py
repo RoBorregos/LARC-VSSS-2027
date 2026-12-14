@@ -55,7 +55,6 @@ def crear_trackbars(config):
 def leer_umbrales():
     return {clave: cv.getTrackbarPos(etiqueta, VENTANA) for clave, etiqueta, _ in CLAVES_HSV}
 
-
 def dibujar(frame, deteccion, fuente, texto):
     x0, y0, x1, y1 = deteccion[:4]
     color = COLORES[fuente]
