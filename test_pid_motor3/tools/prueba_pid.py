@@ -10,6 +10,7 @@ Ejemplos:
     python prueba_pid.py analizar ../datos/2026-11-27_17-02-11_escalon.csv
     python prueba_pid.py ejemplo                                       # sin placa
     python prueba_pid.py leer-eeprom --placa mega                      # lo que guardó la Mega sola
+    python prueba_pid.py leer-eeprom --placa esp32s3                   # lo que guardó una ESP32 sola (LittleFS)
     python prueba_pid.py pid --t1 6 --t2 3 --sim                       # sin placa: el firmware
                                                                        # simulado (pio run -e sim)
 
@@ -285,8 +286,9 @@ def pid_commands(args):
     return cmds
 
 
-# How long to wait for the Mega to send its whole EEPROM log (224 rows at most).
-EEPROM_DUMP_TIMEOUT_S = 30.0
+# How long to wait for the board to send its whole log: the Mega's EEPROM (224 rows at most) or
+# the ESP32's file (up to ~6500 three-wheel rows, ~1.3 MB of text: ~15 s at 921600 baud).
+EEPROM_DUMP_TIMEOUT_S = {"mega": 30.0, "esp32": 120.0, "esp32s3": 120.0}
 
 
 def read_eeprom(args, omni_analyze=None):
@@ -297,9 +299,8 @@ def read_eeprom(args, omni_analyze=None):
     Two differences from a normal run, both from the compact format on the EEPROM: the
     numbers have fewer decimals (0.001 RPS), and the rows are not 10/25 ms apart but one
     of every N (the '# EEPROM' line says how many were saved)."""
-    if getattr(args, "board", "mega") != "mega":
-        sys.exit("leer-eeprom solo existe en la Mega (--placa mega).")
-    board = Board(args.port or find_port(), resolve_baud(args), "mega")
+    name = getattr(args, "board", "mega")
+    board = Board(args.port or find_port(), resolve_baud(args), name)
     capture = Capture("volcar", progress=False)
     try:
         # Whatever the board said while it woke up (the answers to 'config') is not the dump.
@@ -308,7 +309,7 @@ def read_eeprom(args, omni_analyze=None):
         board._rest = b""
         board.send("volcar")
         started = False
-        end = time.time() + EEPROM_DUMP_TIMEOUT_S
+        end = time.time() + EEPROM_DUMP_TIMEOUT_S.get(name, 120.0)
         done = False
         while time.time() < end and not done:
             line = board.read_line()
@@ -316,7 +317,7 @@ def read_eeprom(args, omni_analyze=None):
                 continue
             if not started:
                 if line.startswith("# ERROR"):
-                    sys.exit(f"La Mega no tiene nada que volcar: {line}")
+                    sys.exit(f"La placa no tiene nada que volcar: {line}")
                 started = line.startswith("# EEPROM")
                 if started:
                     print(f"  {line}")
@@ -324,7 +325,7 @@ def read_eeprom(args, omni_analyze=None):
             done = capture.add(line)
         if not done:
             sys.exit("No llegó el final ('# FIN') del volcado. Revisa el puerto y los baudios, "
-                     "y que el firmware de la Mega tenga el modo autónomo.")
+                     "y que el firmware tenga el modo autónomo.")
     finally:
         board.close()
 
@@ -408,7 +409,7 @@ def main():
     board_args.add_argument("--pwm-max", type=int, help="tope de seguridad del PWM (por defecto 180)")
     board_args.add_argument("--ppr", type=float, help="pulsos por vuelta de rueda (por defecto 294)")
     board_args.add_argument("--alpha", type=float, help="filtro del encoder (por defecto 0.3)")
-    board_args.add_argument("--periodo", dest="period", type=int, choices=(10, 25),
+    board_args.add_argument("--periodo", dest="period", type=int, choices=range(2, 51), metavar="MS",
                             help="periodo de control en ms (por defecto 25)")
     import placa_simulada
     placa_simulada.add_arguments(board_args)
@@ -452,7 +453,7 @@ def main():
                    help="genera CSV de ejemplo con el simulador y los analiza (sin placa)")
 
     le = sub.add_parser("leer-eeprom", parents=[analysis_args],
-                        help="Mega: baja lo que guardó una prueba autónoma ('auto ...' + 'volcar') y lo analiza")
+                        help="baja lo que guardó una prueba autónoma ('auto ...' + 'volcar') y lo analiza (Mega o ESP32)")
     le.add_argument("--puerto", dest="port", metavar="PUERTO", help="ej. /dev/cu.usbserial-0001 o COM5 (si no, lo busca solo)")
     add_board_option(le)
     le.set_defaults(board="mega")

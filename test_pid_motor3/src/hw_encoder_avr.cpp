@@ -18,6 +18,11 @@ constexpr int SLOTS = 3;
 // is enabled, except the counters and the mode, which are volatile.
 volatile int32_t counts[SLOTS];
 volatile uint8_t mode_of[SLOTS];                       // EncoderMode, as a number
+// For the "tiempo" speed method: when stamping is on, every counted edge records micros() and
+// bumps `edges`. Off by default, so the default method costs the interrupt nothing extra.
+volatile uint8_t stamp_on[SLOTS];
+volatile uint16_t edge_count[SLOTS];
+volatile uint32_t last_edge_us[SLOTS];
 volatile const uint8_t* a_reg[SLOTS];                  // PINx of channel A
 volatile const uint8_t* b_reg[SLOTS];                  // PINx of channel B (null = no B)
 uint8_t a_mask[SLOTS];
@@ -27,7 +32,12 @@ uint8_t b_mask[SLOTS];
 inline __attribute__((always_inline)) void onEdge(uint8_t slot) {
   const bool a = (*a_reg[slot] & a_mask[slot]) != 0;
   const bool b = (b_reg[slot] != nullptr) && ((*b_reg[slot] & b_mask[slot]) != 0);
-  counts[slot] += control::edgeDelta(static_cast<EncoderMode>(mode_of[slot]), a, b);
+  const int8_t d = control::edgeDelta(static_cast<EncoderMode>(mode_of[slot]), a, b);
+  counts[slot] += d;
+  if (stamp_on[slot] && d != 0) {
+    last_edge_us[slot] = micros();   // safe inside an ISR: Arduino's micros() handles it
+    ++edge_count[slot];
+  }
 }
 
 }  // namespace
@@ -59,6 +69,9 @@ bool ISRCounter::init(int pin_a, int pin_b, uint32_t) {
   }
   mode_of[slot_] = static_cast<uint8_t>(EncoderMode::X1);
   counts[slot_] = 0;
+  stamp_on[slot_] = 0;
+  edge_count[slot_] = 0;
+  last_edge_us[slot_] = 0;
 
   // "Any change" on the pin (ISCn1:ISCn0 = 01), then clear a stale flag and enable it.
   switch (slot_) {
@@ -88,8 +101,33 @@ bool ISRCounter::setMode(EncoderMode mode) {
   noInterrupts();
   mode_of[slot_] = static_cast<uint8_t>(mode);
   counts[slot_] = 0;
+  edge_count[slot_] = 0;
   interrupts();
   return true;
+}
+
+void ISRCounter::setTimestamps(bool on) {
+  if (slot_ < 0) return;
+  noInterrupts();
+  stamp_on[slot_] = on ? 1 : 0;
+  edge_count[slot_] = 0;
+  interrupts();
+}
+
+void ISRCounter::readWindow(control::EdgeWindow& w) {
+  if (slot_ < 0) {
+    w = control::EdgeWindow{};
+    return;
+  }
+  noInterrupts();
+  w.counts = counts[slot_];
+  w.edges = stamp_on[slot_] ? edge_count[slot_]
+                              : static_cast<uint16_t>(counts[slot_] < 0 ? -counts[slot_] : counts[slot_]);
+  w.last_edge_us = last_edge_us[slot_];
+  w.now_us = micros();
+  counts[slot_] = 0;
+  edge_count[slot_] = 0;
+  interrupts();
 }
 
 int32_t ISRCounter::readAndClear() {
@@ -105,5 +143,6 @@ void ISRCounter::clear() {
   if (slot_ < 0) return;
   noInterrupts();
   counts[slot_] = 0;
+  edge_count[slot_] = 0;
   interrupts();
 }

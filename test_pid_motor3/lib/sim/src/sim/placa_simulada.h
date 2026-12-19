@@ -41,6 +41,12 @@ struct SimOptions {
   bool ab_swapped[NUM_WHEELS] = {false, false, false};   // encoder A/B swapped
   bool has_channel_b = true;                    // false = as if B weren't wired (x4 refused)
   float real_ppr = 294.0f;                // pulses per wheel turn the motors really give
+  // The counter stamps every edge (like the Mega's interrupts do): needed by "velocidad tiempo".
+  // false = like the ESP32's PCNT, which has no stamps.
+  bool edge_timestamps = true;
+  // The clock the scheduler times the control cycle with (nullptr = no timing, like before).
+  // The tests give it a fake one that moves by a fixed step on every call.
+  Scheduler::Clock clock = nullptr;
   // Hold wheel stall_wheel still from stall_from_ms to stall_until_ms after "# INICIO".
   int stall_wheel = -1;
   uint32_t stall_from_ms = 0;
@@ -51,9 +57,14 @@ struct SimOptions {
 class SimCounter : public control::PulseCounter {
  public:
   void connect(const MotorSim* motor, bool has_channel_b) { motor_ = motor; channel_b_ = has_channel_b; clear(); }
+  // The board's clock (microseconds) and whether this counter stamps edges.
+  void setClock(const int64_t* now_us, bool stamps) { clock_ = now_us; stamps_ = stamps; }
   bool setMode(control::EncoderMode mode) override;
   int32_t readAndClear() override;
   void clear() override;
+  bool hasTimestamps() const override { return stamps_ && clock_ != nullptr; }
+  void setTimestamps(bool) override {}
+  void readWindow(control::EdgeWindow& w) override;
 
  private:
   int64_t absoluteCount() const;
@@ -61,6 +72,9 @@ class SimCounter : public control::PulseCounter {
   bool channel_b_ = true;
   control::EncoderMode mode_ = control::EncoderMode::X1;
   int64_t last_count_ = 0;
+  const int64_t* clock_ = nullptr;
+  bool stamps_ = false;
+  int64_t last_read_us_ = 0;
 };
 
 // The LEDC + GPIO stand-in: hands the levels to the motor.

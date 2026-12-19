@@ -61,7 +61,36 @@ int32_t SimCounter::readAndClear() {
   return static_cast<int32_t>(d);
 }
 
-void SimCounter::clear() { last_count_ = absoluteCount(); }
+void SimCounter::clear() {
+  last_count_ = absoluteCount();
+  if (clock_) last_read_us_ = *clock_;
+}
+
+// What the Mega's interrupts would report: the counts, how many edges made them, and when the
+// last one happened. The last edge is placed by interpolation: the shaft is `frac` of the way
+// to its next edge, and it moves at its current speed.
+void SimCounter::readWindow(control::EdgeWindow& w) {
+  w.counts = readAndClear();
+  w.edges = static_cast<uint16_t>(w.counts < 0 ? -w.counts : w.counts);
+  w.last_edge_us = 0;
+  w.now_us = 0;
+  if (clock_ == nullptr || motor_ == nullptr) return;
+  const int64_t now = *clock_;
+  w.now_us = static_cast<uint32_t>(now);
+  if (w.edges > 0) {
+    const double k = static_cast<double>(motor_->model.real_ppr) *
+                       static_cast<double>(control::modeFactor(mode_));
+    const double e = motor_->turns() * k;
+    const double frac = e - std::floor(e);
+    const double speed = std::fabs(static_cast<double>(motor_->electricalRps())) * k;   // edges per second
+    double since_s = 0.0;
+    if (speed > 1e-9) since_s = ((motor_->electricalRps() >= 0.0f) ? frac : (1.0 - frac)) / speed;
+    int64_t t = now - static_cast<int64_t>(since_s * 1e6);
+    if (t < last_read_us_) t = last_read_us_;
+    w.last_edge_us = static_cast<uint32_t>(t);
+  }
+  last_read_us_ = now;
+}
 
 // ============================================================================
 // SimulatedBoard
@@ -77,6 +106,7 @@ SimulatedBoard::SimulatedBoard(const SimOptions& options) : opts_(options) {
     motors_[i].mounted_mirrored = opts_.mirrored[i];
     motors_[i].ab_swapped = opts_.ab_swapped[i];
     counters_[i].connect(&motors_[i], opts_.has_channel_b);
+    counters_[i].setClock(&now_us_, opts_.edge_timestamps);
     bridges_[i].connect(&motors_[i]);
   }
 }
@@ -99,7 +129,7 @@ void SimulatedBoard::start() {
                     "Escribe 'ayuda'.\n",
                     WHEEL_PINS[TEST_WHEEL].name, WHEEL_PINS[TEST_WHEEL].location);
   tests_.printConfig();
-  scheduler_.init(&tests_, now_us_);
+  scheduler_.init(&tests_, now_us_, opts_.clock);
   drainTelemetry();
 }
 

@@ -32,6 +32,10 @@ QueueHandle_t command_queue = nullptr;
 TaskHandle_t control_task = nullptr;
 esp_timer_handle_t timer = nullptr;
 TestRunner* tests = nullptr;
+volatile uint32_t rx_count = 0;   // bytes received since boot (only the serial task writes it)
+
+// The clock the Scheduler times the control cycle with (microseconds, wraps at 2^32).
+uint32_t clockUs() { return static_cast<uint32_t>(esp_timer_get_time()); }
 
 // esp_timer callback. It runs in the esp_timer task, not in an interrupt, so
 // xTaskNotifyGive is the right call. It only wakes the control task: no work here.
@@ -47,7 +51,7 @@ void controlTask(void*) {
   // computer-side simulator runs exactly the same steps. Here I only add the
   // FreeRTOS parts: sleeping until the timer and taking lines off the queue.
   Scheduler scheduler;
-  scheduler.init(tests, esp_timer_get_time());
+  scheduler.init(tests, esp_timer_get_time(), clockUs);
   Line line;
 
   for (;;) {
@@ -71,6 +75,7 @@ void serialTask(void*) {
     // Collect characters until a whole line arrives, then hand it to core 1.
     while (Serial.available() > 0) {
       const char c = static_cast<char>(Serial.read());
+      rx_count = rx_count + 1;
       if (c == '\n' || c == '\r') {
         line.text[length] = '\0';
         xQueueSend(command_queue, &line, 0);   // if it's full, the line is lost
@@ -92,6 +97,16 @@ void serialTask(void*) {
 
 }  // namespace
 
+uint32_t rxCount() { return rx_count; }
+
+bool submit(const char* text) {
+  if (command_queue == nullptr) return false;
+  Line line;
+  strncpy(line.text, text, LINE_LENGTH - 1);
+  line.text[LINE_LENGTH - 1] = '\0';
+  return xQueueSend(command_queue, &line, 0) == pdTRUE;
+}
+
 bool init(TestRunner& p) {
   tests = &p;
   command_queue = xQueueCreate(COMMAND_QUEUE_LENGTH, sizeof(Line));
@@ -108,7 +123,7 @@ bool init(TestRunner& p) {
     return false;
   }
 
-  // The 5 ms heartbeat. esp_timer is a hardware timer with microsecond resolution,
+  // The 1 ms heartbeat (TICK_PERIOD_MS). esp_timer is a hardware timer with microsecond resolution,
   // so the period doesn't drift like "if (millis() - last >= 25)" did.
   esp_timer_create_args_t args = {};
   args.callback = onTick;

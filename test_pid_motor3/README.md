@@ -36,8 +36,10 @@ test_pid_motor/
 │   ├── telemetria.h/.cpp     la cola de salida hacia el núcleo 0
 │   ├── telemetria_avr.cpp    la salida en la Mega: buffer circular de 256 B + 3 renglones, sin FreeRTOS
 │   ├── registro.h *          formato compacto del registro de la EEPROM (enteros escalados) y cuánto cabe
-│   ├── autonomo.h/.cpp *     modo autónomo de la Mega: arma, registra, `volcar` (sobre una EEPROM abstracta)
-│   ├── autonomo_avr.h/.cpp   la EEPROM real, los 5 s de espera, el LED y la detección de computadora
+│   ├── autonomo.h/.cpp *     modo autónomo: arma, registra, `volcar`, la espera de 5 s (sobre un almacén abstracto)
+│   ├── autonomo_placa.h      la interfaz de cada placa (`autorun::begin/poll`)
+│   ├── autonomo_avr.cpp      Mega: la EEPROM real, el LED y la detección de computadora (reset externo)
+│   ├── autonomo_esp.cpp      ESP32: el archivo en LittleFS, el LED y la detección de computadora (bytes / USB abierto)
 │   ├── imu_avr.h/.cpp        el comando `imu` (MPU-6050 por I2C)
 │   ├── telemetria_formato.cpp *  renglones CSV y mensajes '#' (el texto exacto)
 │   ├── hw_encoder.h/.cpp     PCNT de la S3 (x1/x2/x4)
@@ -341,14 +343,19 @@ usan los de la S3. `# AJUSTES placa=esp32` dice cuál es.
 
 | Rueda | Motor | IN1 | IN2 | PWM | Encoder A | Encoder B |
 |---|---|---|---|---|---|---|
-| 0 = A | Motor 1 (izquierda) | GPIO26 | GPIO27 | GPIO25 | GPIO34 | GPIO35 |
-| 1 = B | Motor 2 (atrás) | GPIO16 | GPIO17 | GPIO13 | GPIO36 | GPIO39 |
-| 2 = C | Motor 3 (derecha) | GPIO18 | GPIO19 | GPIO23 | GPIO32 | GPIO33 |
+| 0 = A | Motor 1 (izquierda), driver 1 canal A | GPIO5 (AIN1) | GPIO13 (AIN2) | GPIO4 (PWMA) | GPIO32 (C1) | GPIO33 (C2) |
+| 1 = B | Motor 2 (atrás), driver 1 canal B | GPIO16 (BIN1) | GPIO17 (BIN2) | GPIO14 (PWMB) | GPIO34 (C1) | GPIO35 (C2) |
+| 2 = C | Motor 3 (derecha), driver 2 canal A | GPIO19 (AIN1) | GPIO15 (AIN2) | GPIO18 (PWMA) | GPIO25 (C1) | GPIO26 (C2) |
 
-- STBY: **GPIO4**. I2C: SDA **GPIO21**, SCL **GPIO22**. Sin divisor de batería.
+(Del documento `conexiones_esp32.pdf`. En el driver 2, PWMB, BIN1 y BIN2 van a GND y BO1/BO2 sin conexión.)
+
+- STBY de **los dos drivers**: **GPIO23**. I2C: SDA **GPIO21**, SCL **GPIO22**. Sin divisor de batería.
+  `config.h` comprueba en compilación que ningún GPIO se repita.
+- GPIO5 y GPIO15 son pines de arranque (strapping, suben a 1 al resetear): AIN2 del motor 3 está en GPIO15. No pongas
+  un pull-down externo en ellos. Es inofensivo porque STBY (GPIO23) tiene pull-down interna del driver.
 - **Los pines 34 a 39 no tienen pull-up ni pull-down interna** (y son solo de entrada).
-  Aquí son los encoders de las ruedas 0 (GPIO34, 35) y 1 (GPIO36, 39); los de la rueda 2
-  (GPIO32, 33) sí pueden tener pull-up interna. Con encoders de salida push-pull a 3.3 V
+  Aquí son los encoders de la rueda 1 (GPIO34, 35); los de las ruedas 0 y 2
+  (GPIO32, 33, 25, 26) sí pueden tener pull-up interna. Con encoders de salida push-pull a 3.3 V
   no hace falta nada; si un encoder fuera de colector abierto, ponle un pull-up externo
   (10 kΩ a 3.3 V).
 - GPIO16 y GPIO17 los usa la PSRAM en los módulos WROVER; en un WROOM (`esp32dev`) están libres.
@@ -415,7 +422,7 @@ simulador (`--sim`).
 Está en `monitor_speed` del ambiente `mega`, en `BAUD_RATE` de `config.h` (solo `BOARD_MEGA`) y en
 los scripts: `python prueba_pid.py pid --placa mega ...` usa 500000 solo (`--baudios` lo cambia).
 Un renglón de tres ruedas mide ~160 caracteres (máximo ~190): a 10 ms son ~16 kB/s de los ~50 kB/s
-del enlace. Si algún día aparece `# AVISO se perdieron N renglones`, usa `periodo 25` o baja los decimales.
+del enlace. Si algún día aparece `# AVISO se perdieron N renglones`, usa `decimar <n>` (el firmware avisa cuál), `periodo 25` o baja los decimales.
 
 **Abrir el puerto reinicia la Mega** (DTR). Los scripts de `tools/` con `--placa mega` esperan 2 s
 antes de mandar nada y luego reintentan `config` hasta 8 s. Con el monitor a mano, espera el
@@ -466,14 +473,14 @@ Siempre con las ruedas **en el aire**, `pwm_max` en 180 o menos, y sabiendo para
 5. **PID de una rueda:** `pid 6 3`. Con el control a 25 ms y a 10 ms (`periodo 10`, usa x2 o x2d).
 6. **Las tres ruedas:** repite el paso 4 con las ruedas 1 y 2, luego `omni 0.2 0 0 2000`, `secuencia` y por último en el piso.
 
-## 5d. Modo autónomo de la Mega (sin computadora)
+## 5d. Modo autónomo (sin computadora)
 
 **Para qué.** En la Mega nunca están el USB y las baterías conectados a la vez, y hoy toda prueba
 la arranca la compu y el watchdog la apaga si no recibe `ping`: con solo baterías no corre nada.
 Con este modo la Mega guarda en su EEPROM *qué* prueba correr y *con qué ajustes*; la siguiente
 vez que enciende sin computadora, la corre sola **una vez**, anota los datos en la EEPROM y se
-apaga. Después los bajas con `volcar`. Solo existe en la Mega (`BOARD_MEGA`); en las ESP32,
-`auto`, `volcar` e `imu` contestan `# ERROR ... solo existe en la Mega`.
+apaga. Después los bajas con `volcar`. Existe en la Mega y en las dos ESP32 (con el registro en
+LittleFS, ver 5d-bis); `imu` sigue siendo solo de la Mega.
 
 ### Procedimiento
 
@@ -521,7 +528,55 @@ algunos bootloaders borran la bandera de reset antes de que el firmware la lea; 
 cuenta la espera de 5 s con la cancelación por bytes. **No abras el monitor serie** cuando quieras
 que corra sola: abrirlo reinicia la Mega y la prueba no arranca.
 
-### LED de estado (pin 13)
+### 5d-bis. En las ESP32 (`esp32` y `esp32s3`): LittleFS en vez de EEPROM
+
+Es el mismo modo, con los mismos comandos (`auto`, `auto estado`, `auto off`, `volcar`) y el mismo formato
+de registro. Cambia dónde se guarda, cuánto cabe y cómo detecta la computadora.
+
+| | Mega | ESP32 / ESP32-S3 |
+|---|---|---|
+| Dónde | EEPROM (4096 B) | **un archivo** `/littlefs/auto.bin` en LittleFS (misma disposición: config 0..127, copia 128..255, encabezado 256..287, renglones desde 288) |
+| Tamaño del registro | 3808 B: 224 renglones (1 rueda) o 76 (3 ruedas) | **320 KB** (`AUTO_LOG_BYTES`): 19 252 renglones (1 rueda) o 6 547 (3 ruedas) |
+| Qué renglones guarda | 1 de cada 3 u 8 a 25 ms, y se va espaciando | **todos los ciclos** (25 ms, o el `periodo` actual) |
+| Cobertura mínima | ~38 a 42 s | **al menos 30 s** a cualquier periodo (`AUTO_MIN_LOG_MS`) |
+| Escritura | un byte cada ~4 ms | trozos de 4 KB desde un anillo de 16 KB en RAM |
+| LED | pin 13 | **GPIO2** en la `esp32` (LED de la placa); **GPIO48** en la `esp32s3` (el LED RGB de la SuperMini, en verde tenue) |
+| Detecta computadora por | reset externo + cualquier byte en los 5 s | cualquier byte en los 5 s (y, en la S3, que el USB tenga el puerto abierto) |
+
+- **Cuánto cabe a cada periodo (todos los ciclos).** Tres ruedas: hasta 6547 renglones, es decir 32.7 s a 5 ms, 65 s a 10 ms
+  (el tiempo de 16 bits llega a 65 s), 164 s a 25 ms. Una rueda: 38 s a 2 ms. Si el archivo no alcanza a cubrir 30 s al
+  periodo elegido (tres ruedas a 2, 3 o 4 ms) guarda 1 de cada N, el N más chico que sí cubre 30 s: `auto` lo dice
+  (`guarda 1 de cada N ... cubre ~X s`). Si LittleFS tiene menos espacio libre, el archivo se achica solo.
+- **La partición.** La `esp32s3` ya tiene `spiffs` (1.4 MB) en `default.csv`. La `esp32` (2 MB) usaba toda la flash para el
+  programa: `particiones_2mb.csv` ahora da 1 MB al programa y 960 KB a LittleFS. **Hay que volver a grabar la tabla de
+  particiones** (`pio run -e esp32 -t upload` lo hace). La primera vez que se usa `auto`, LittleFS se formatea sola.
+- **Sin bloquear el lazo.** El control (núcleo 1, prioridad 10) solo copia el renglón al anillo de RAM. Quien escribe en
+  flash es `loop()` (prioridad 1), cada vez que junta 4 KB. Cuando la flash borra un bloque (~20 a 50 ms) el caché de
+  instrucciones se apaga y **el control puede perder uno o dos ciclos** en ese instante (a 25 ms se nota en `tiempos` como
+  un `overrun`; el `dt` real se mide, así que el PID no se desordena). El anillo aguanta 16 KB (8 s a 25 ms con tres ruedas, 1.6 s a 5 ms)
+  mientras la flash está ocupada; si se llenara pierde renglones (no la prueba).
+- **Quién hace qué.** Todo lo que toca el `TestRunner` corre en la tarea de control: `loop()` no lo toca, le manda los comandos
+  internos `_auto_arrancar` y `_auto_fin` por la cola (si los escribes tú no hacen nada).
+- **Corte de energía.** Cada trozo se guarda con `fsync`. Si se corta a la mitad, `volcar` lee del largo del archivo cuántos renglones
+  llegaron y avisa `# AVISO la prueba no termino`. Pierdes como mucho lo que había en el anillo (< 4 KB).
+- **`volcar` y `leer-eeprom`.** Igual que en la Mega (`python tools/prueba_pid.py leer-eeprom --placa esp32s3`; con tres
+  ruedas puede ser ~1.3 MB de texto: ~15 s a 921600 baudios, el script espera hasta 120 s). `volcar` espera a que la cola serie tenga lugar
+  para no perder renglones.
+- **Detectar la computadora, y el límite.** En la `esp32` (puente UART) abrir el monitor **reinicia** la placa (DTR) y empieza
+  la espera de 5 s: la prueba se cancela solo si escribes algo en esos 5 s; si no, corre con el USB puesto. En la `esp32s3`
+  (USB nativo) el puerto abierto desde la compu la cancela al arrancar, y cualquier byte también. La regla sigue siendo
+  *USB y baterías nunca juntos*. El motivo `reset externo` de la Mega no existe aquí: en la ESP32 clásica un reset por EN se
+  suele reportar como encendido normal (no lo verifiqué), así que no sirve para distinguir.
+- **LED de la S3: confírmalo.** El LED de la SuperMini es un WS2812 en GPIO48 (`STATUS_LED_RGB`); si el tuyo está en otro pin, cambia
+  `PIN_STATUS_LED` en `config.h`.
+- **Qué NO probé:** LittleFS real, el tiempo que pierde el control cuando la flash borra, la tarea de `loop()` en la placa. Las pruebas
+  de la compu (`test_autonomo_esp`) usan un archivo simulado en RAM con el mismo comportamiento (trozos, largo) y revisan: todos los ciclos
+  a 5, 10 y 25 ms, 30 s con tres ruedas a 10 ms sin perder ninguno, la cobertura mínima de 30 s a cada periodo de 2 a 50 ms, que
+  `volcar` imprime las mismas líneas que en la Mega, el corte de energía, la espera de 5 s, el LED, la cancelación por un byte o el USB abierto,
+  y el arranque en dos fases. Para medirlo en la placa: arma `auto secuencia` con `periodo 10`, enciende con baterías,
+  y al volver mira `tiempos` y `volcar`.
+
+### LED de estado (pin 13 en la Mega)
 
 | LED | Significa |
 |---|---|
@@ -575,7 +630,7 @@ Son miles de pruebas antes de preocuparse. Un byte que no cambia no se vuelve a 
 
 - `auto` guarda: la prueba, `ganancias` (kp, ki, kd de **cada** rueda), `maxout`/`minout`/`umbral` y las banderas del PID,
   `pwmmax`, `ppr`, `alpha`, `encoder`, `ruedaprueba`, `periodo`, `despues`, `omnimax`, `freno`, `signocero`, `pasocero` e
-  `invertir`/`encinvertir`. Lo demás (la trabada, el watchdog, la batería) se queda en los valores de `config.h`.
+  `invertir`/`encinvertir`, y la trabada (`trabado`, `trabadoaccion`, `trabadopwm`; `auto estado` los muestra). Lo demás (el watchdog, la batería) se queda en los valores de `config.h`. El registro `auto` cambió de tamaño otra vez: un `auto` guardado antes se ignora, hay que volver a armarlo.
 - Al correr, parte de **los valores de fábrica** (`defecto`) y aplica esos ajustes: no depende de lo que haya quedado en la RAM.
 - `volcar` imprime `# EEPROM ...` (cuántos renglones y si la prueba terminó), el `# CONFIG` / `# AJUSTES` **de esa prueba**,
   `# INICIO`, el encabezado, los renglones y `# FIN` con el motivo. Si la energía se cortó antes del final avisa
@@ -748,7 +803,7 @@ si A/B están al revés, el PID empuja, la rueda "va para atrás" y el PID empuj
 firmware lo detecta en 150 ms y para (`motivo=encoder_al_reves`, bandera 64). Arréglalo
 con `encinvertir <i> 1`.
 
-`periodo 10` corre el control cada 10 ms (por defecto 25). Con x1 avisa: en la
+`periodo 10` corre el control cada 10 ms (por defecto 25; cualquier valor de 2 a 50, ver sección 8b). Con x1 avisa: en la
 simulación el ruido de cuantización (0.34 RPS por cuenta) se vuelve ruido en el PWM.
 Úsalo con x4.
 
@@ -834,6 +889,198 @@ no se recupera en los 2.2 s simulados. Para pasarlo al robot basta con asignar
 `max_output = 255` (o el tope real del PWM) en `Motor.hpp`, **y** corregir el error 1
 (`fixclamp`), porque con `max_output` > 0 ese error deja el primer ciclo en 0.
 
+## 8b. Periodos cortos del PID (2 a 50 ms)
+
+Hasta ahora el control corría a 25 ms (o 10 ms). Ahora `periodo <ms>` acepta cualquier valor de **2 a 50 ms**.
+El **valor por defecto sigue siendo 25 ms** y con él el firmware hace lo mismo que antes (el encoder se lee cada
+10 ms, el PID cada 25), así que las pruebas anteriores siguen siendo comparables.
+
+| Comando | Qué hace |
+|---|---|
+| `periodo <ms>` | Periodo del PID, de 2 a 50. Responde `# ERROR` si está fuera de rango, o si el ciclo medido no cabe (ver abajo). |
+| `tiempos` / `tiempos reset` | Cuánto tarda el ciclo de control: promedio, máximo, jitter y ciclos atrasados. |
+| `velocidad conteo \| ventana [ms] \| tiempo` | Cómo se calcula la velocidad (por defecto `conteo`, como siempre). |
+| `decimar <n>` | Manda 1 de cada n renglones por serie (por defecto 1). |
+
+### Cómo se mide el ciclo (`tiempos`)
+
+El planificador mide con `micros()` (Mega) o `esp_timer_get_time()` (ESP32) cuánto tarda la lectura del encoder y
+el ciclo de control (PID + driver), **solo mientras corre una prueba** (sin prueba el PID casi no hace nada y el
+número sería falso). Se corre una prueba, se escribe `tiempos`:
+
+```
+# TIEMPOS periodo_ms=10 periodo_encoder_ms=10 muestras=300 (se mide solo mientras corre una prueba)
+# TIEMPOS encoder_us promedio=.. max=.. | control_us promedio=.. max=.. | ciclo_us promedio=.. max=..
+# TIEMPOS jitter_us medio=.. max=.. | overruns=.. (trabajo>periodo=.. inicio_tarde=..) | cpu_control=..%
+# TIEMPOS peor_caso_us=.. telemetria_us max=.. | renglones hechos=.. enviados=.. perdidos=.. | periodo_minimo_ms=.. (margen x1.5)
+```
+
+- **encoder / control / ciclo:** lectura del encoder de las tres ruedas, ciclo PID+driver (+ armar el renglón) y todo
+  lo que hizo un tick. `peor_caso_us` es el máximo del ciclo, o encoder máx + control máx juntos (caen en el mismo
+  tick de vez en cuando y una prueba corta puede no haberlo visto).
+- **jitter:** cuánto se desvió el inicio de cada ciclo del periodo nominal (medio y máximo).
+- **overruns (ciclos atrasados):** ciclos cuyo trabajo duró más que el periodo, o que empezaron más de 1.5 periodos
+  después del anterior (se perdió un tick; en la Mega pasa si el formateo de un renglón tapa el ciclo).
+- **telemetria_us (Mega):** lo más que se tardó el lazo formateando/enviando una pieza de renglón entre ticks.
+- **`periodo_minimo_ms`** = (peor caso + telemetría) x 1.5, redondeado hacia arriba. El 1.5 es margen para los
+  interrupts del encoder y el serie.
+
+`periodo <ms>` compara contra esa medición: si `ms` es menor que `periodo_minimo_ms`, responde
+`# ERROR periodo N ms no cabe ...` y deja el periodo anterior. Si todavía no hay mediciones lo acepta con
+`# AVISO periodo sin medir`: corre una prueba y mira `tiempos`. `tiempos reset` borra la medición (por ejemplo
+después de cambiar de modo, para no arrastrar un máximo viejo).
+
+### Periodo mínimo recomendado por placa
+
+**Mega: medido en la placa** (`periodo 10`, `encoder x2d`, `velocidad conteo`, con las ruedas trabadas, es decir sin
+pulsos: la prueba se cortó a los ~300 ms por `trabado`, 56 y 125 ciclos). Las ESP32 siguen sin medirse (son
+estimaciones).
+
+| Mega, periodo 10 ms | Encoder (us) prom / máx | Control (us) prom / máx | Ciclo (us) prom / máx | Peor caso (us) |
+|---|---|---|---|---|
+| Una rueda (`pid 6 3`) | 523 / 2264 | 402 / 568 | 884 / 1004 | 2832 |
+| Tres ruedas (`secuencia`) | 523 / 2344 | 935 / 2168 | 1421 / 2652 | 4512 |
+
+- Los **promedios** son los que mandan: tres ruedas gastan ~1.4 ms por ciclo (14.6 % del CPU a 10 ms). Eso pone el
+  piso en ~3 ms con margen x1.5; con una rueda, ~2 ms.
+- Los **máximos** (2.3 ms en el encoder, 2.2 ms en el control) salen de mensajes de texto (`# AVISO trabado`,
+  `# PASO`) que se formatean dentro del ciclo, no del cálculo. Por eso `periodo_minimo_ms` dio 7 y 10 ms: es
+  pesimista mientras haya mensajes en la medición. Para el número limpio, mide una prueba larga que no se corte
+  (`tiempos reset` antes) y mira los promedios.
+- El **jitter** medio de 1 a 1.7 ms y el periodo real de ~11.5 ms (una rueda) y ~12 ms (tres) en esa captura eran un
+  defecto: cuando un tick duraba más de 1 ms la Mega reiniciaba su calendario y perdía ese tiempo en cada ciclo.
+  Corregido (se pone al día los ticks atrasados); vuelve a medir para confirmar que el periodo sale exacto.
+- Faltan por medir con las ruedas girando: la carga de los interrupts del encoder y `velocidad tiempo`.
+
+| Placa | Mínimo que acepta | Recomendado (3 ruedas) | Por qué |
+|---|---|---|---|
+| **Arduino Mega** | 2 ms (si lo medido cabe) | **5 ms** una rueda; **tres ruedas: 5 ms con `decimar 4`, o 10 ms** (por estimación + lo medido arriba, falta con ruedas girando) | AVR de 16 MHz sin FPU: cada `float` son ~6 us (+, x) y ~16 us (/). Un ciclo de las tres ruedas (PID, estimación del encoder, cinemática del renglón) sale en ~1 a 1.5 ms, más ~0.3 ms de la lectura del encoder, y los interrupts del encoder (x2d con marcas de tiempo: ~7 us por flanco, hasta ~15 000 por segundo) se llevan 5 a 10 %. Con margen x1.5 el límite está en 3 a 4 ms. Formatear un renglón de tres ruedas con `printf` son ~2.5 ms de CPU (por eso la Mega lo hace en 5 pedazos entre ticks): a 5 ms sin `decimar` eso solo ya ocupa la mitad del tiempo. Una rueda y sin renglones: se puede probar 2 a 3 ms. |
+| **ESP32-S3** (el robot) | 2 ms | **5 ms** (2 a 3 ms solo si el ruido de la medición lo justifica) | A 240 MHz con FPU el ciclo completo son decenas de us, sobra tiempo. El piso es el tick de 1 ms de `esp_timer` (despertar de la tarea con ~0.1 ms de jitter) y la medición: el PCNT cuenta bien pero no marca el tiempo de cada pulso, y a 2 ms entran pocas cuentas por ciclo (ver tabla de abajo). |
+| **ESP32 clásico** (banco) | 2 ms | 5 ms | Lo mismo que el S3 (240 MHz con FPU). |
+
+Con el valor por defecto de 25 ms todas las placas tienen una holgura enorme.
+
+### Ganancias independientes del periodo
+
+`kp`, `ki` y `kd` significan lo mismo con cualquier periodo, porque el PID usa el `dt` **real** de cada ciclo
+(medido con el reloj, no supuesto):
+
+- Integral: `i += ki * error * dt` (si el ciclo se atrasa, integra más tiempo, no más ciclos).
+- Derivada: `d = kd * (error - error_anterior) / dt`.
+- Filtro del encoder (`alpha`): es "alpha por lectura de 10 ms". Con otro periodo de lectura se ajusta a
+  `alpha' = 1 - (1 - alpha)^(dt / 10 ms)`, para que el filtro conserve la misma constante de tiempo. A 10 ms (el
+  caso de siempre) `alpha' = alpha` exacto.
+
+Lo comprueban `test/test_periodo`: la integral con error constante da `ki * error * tiempo` a 2, 5, 10 y 25 ms (y
+con un `dt` irregular); la derivada de una rampa da `kd * pendiente` a cualquier periodo; el filtro llega al mismo
+valor a 2, 5 y 10 ms; y en la simulación el escalón de 3 RPS (x4) da la misma respuesta a 5, 10 y 25 ms: la
+velocidad coincide cada 100 ms con 0.35 RPS de tolerancia, el tiempo de subida al 90 % con 40 ms, y la integral
+final con 6 PWM. (Lo que queda de diferencia es físico: un lazo a 25 ms reacciona más tarde que uno a 5 ms.)
+
+### Cuándo se lee el encoder
+
+- Periodo **menor a 20 ms**: el encoder se lee justo antes de cada ciclo de control, con el mismo periodo.
+- Periodo **de 20 ms o más**: cada 10 ms, como siempre (incluido el 25 ms por defecto).
+
+El tick base del planificador pasó de 5 ms a 1 ms (`TICK_PERIOD_MS`), que es lo que permite periodos de 2, 3, 7... ms.
+Un detalle: como el comando ahora se procesa en el siguiente tick de 1 ms (antes de 5 ms), el instante exacto en que
+arranca una prueba en la simulación cambia hasta 4 ms. Comparé `pid` y `omni` en la simulación contra el firmware
+anterior a 25 ms: mismos tiempos de renglón, diferencia máxima de 0.17 RPS en el transitorio (0.5 RPS en `omni`) y 5
+PWM, por esa fase de arranque.
+
+### Medición de velocidad a periodos cortos
+
+Con 294 pulsos por vuelta (x1) a 3 RPS llegan ~4 pulsos cada 5 ms, y la cuenta es entera: la medida salta de 3.4 a
+4.1 RPS aunque la rueda vaya pareja. Resolución de **una cuenta** por ventana (RPS):
+
+| Modo | 2 ms | 5 ms | 10 ms | 25 ms |
+|---|---|---|---|---|
+| x1 (294) | 1.70 | 0.68 | 0.34 | 0.136 |
+| x2 / x2d (588) | 0.85 | 0.34 | 0.17 | 0.068 |
+| x4 (1176, solo ESP32) | 0.43 | 0.17 | 0.085 | 0.034 |
+
+Hay tres métodos (`velocidad ...`). `conteo` es el de siempre y es el que queda por defecto.
+
+| Método | Cómo | Para qué |
+|---|---|---|
+| `conteo` | cuentas de la ventana / duración de la ventana | periodos de 20 ms o más; todo lo anterior |
+| `ventana [ms]` | suma las cuentas y los tiempos de las últimas lecturas hasta juntar `ms` (20 por defecto) | cualquier placa; promedia varias lecturas, a cambio de un retraso de ~`ms`/2. Guarda hasta 16 lecturas (RAM de la Mega), así que la ventana efectiva es `min(ms, 16 x periodo)` |
+| `tiempo` | **tiempo entre pulsos** (método M/T): la interrupción guarda `micros()` del último flanco; la velocidad es `cuentas entre dos flancos marcados / tiempo entre ellos` | **Mega** (los interrupts de A marcan cada flanco). La ventana termina en un flanco y no en un instante cualquiera, así que 1 pulso en 5 ms mide igual de bien que 10 |
+
+Detalles de `tiempo`: si en una lectura no llegó ningún flanco, la velocidad se mantiene mientras sea posible
+(no puede ser mayor que "1 cuenta por el tiempo desde el último flanco") y luego cae como 1/t; si pasan 500 ms sin
+flancos es 0. El primer flanco después de un paro usa `conteo`. Con x1 y x2 el signo sale del PWM, con x2d del
+encoder. El marcado de tiempo solo se activa mientras `velocidad tiempo` está elegido (cuesta ~3 us por flanco). En
+el ESP32 el PCNT no marca tiempos: `velocidad tiempo` avisa y usa `ventana`.
+
+En la simulación (x1, 3 RPS, periodo 5 ms) la desviación de `rps_medida` en régimen es 0.035 con `conteo`, 0.011
+con `ventana 20` y 0.004 con `tiempo`; a 2 ms, 0.035 / 0.007 / 0.003. La desviación del PWM baja de 1.0 a 0.5.
+
+**Qué usar a cada periodo**
+
+| Periodo | Mega | ESP32 |
+|---|---|---|
+| 25 ms (por defecto) | x1 `conteo`, como siempre (o `x2d`) | x1 `conteo` |
+| 10 a 24 ms | **`encoder x2d`** + `conteo` (0.17 RPS por cuenta a 10 ms) | `encoder x4` + `conteo` |
+| 5 a 9 ms | **`encoder x2d`** + **`velocidad tiempo`** | `encoder x4` + `velocidad ventana 20` |
+| 2 a 4 ms | **`encoder x2d`** + **`velocidad tiempo`** (una rueda; tres ruedas casi no caben) | `encoder x4` + `velocidad ventana 20`, y casi no se gana: la medición es el límite, no el PID |
+
+En la Mega `x2d` es el mejor modo disponible (no hay x4: el canal B no tiene interrupción): dobla las cuentas
+respecto a x1 y da el signo desde el encoder. `periodo` avisa cuando eliges menos de 20 ms con x1 y `conteo`.
+
+### Telemetría que no frena el lazo
+
+- **`decimar <n>`**: manda 1 de cada n renglones por serie. El primero siempre sale. El PID sigue corriendo a su periodo
+  (solo se deja de mandar). `# AJUSTES` imprime `decimar=` y `tiempos` cuenta renglones hechos / enviados / perdidos.
+  No afecta al registro de la EEPROM (el modo autónomo tiene su propia tasa).
+- **Aviso de ancho de banda**: al arrancar una prueba el firmware calcula el renglón más largo que puede salir
+  (73 bytes una rueda, 195 bytes tres ruedas) y lo compara con el 80 % de `baudios / 10` (8N1). Si no cabe imprime
+  `# AVISO con periodo N ms cada renglon pesa ...: usa 'decimar K' o mas`.
+
+| Enlace | Renglón | Periodo 2 ms | 5 ms | 10 ms |
+|---|---|---|---|---|
+| Mega, 500000 baudios (40 kB/s útiles) | 3 ruedas, 195 B | 97 kB/s: `decimar 3` | 39 kB/s (97 %): cabe justo (con `decimar 4` sobra) | 19.5 kB/s: cabe |
+| Mega, 500000 baudios | 1 rueda, 73 B | 36.5 kB/s: cabe justo | 14.6 kB/s: cabe | cabe |
+| ESP32, 921600 baudios (74 kB/s útiles) | 3 ruedas, 195 B | `decimar 2` | cabe | cabe |
+
+(Los renglones reales miden ~142 B con tres ruedas, un poco menos que el peor caso con el que se calcula el aviso.)
+
+En la Mega hay tres frenos distintos y los tres están cubiertos:
+1. **El enlace** (tabla de arriba): si el buffer se llena, los renglones se tiran y se cuentan (`# AVISO se perdieron`);
+   nunca se espera al puerto desde el lazo.
+2. **El formateo** (`printf` con `float`, ~2.5 ms por renglón de tres ruedas): ahora se corta en 5 pedazos
+   (cabeza, una rueda, otra, otra, cola; `formatOmniPart`) de menos de 1 ms, y el lazo solo formatea uno si falta
+   más de 0.9 ms para el siguiente tick con trabajo. Si no hay tiempo, el renglón espera (y si se acumulan 3, se
+   tira el más nuevo).
+3. **La RAM:** 3 renglones esperando (~550 bytes) + un anillo de 256 bytes.
+
+### Modo autónomo con EEPROM
+
+La EEPROM guarda un byte en ~3.4 ms (se planean 4 ms), así que lo que guarda por segundo lo manda la EEPROM, no el
+periodo: un renglón de una rueda (17 bytes) necesita 68 ms de escritura, y el registro guarda 1 de cada
+`ceil(68 / periodo)` renglones de control. El control solo **copia bytes a un anillo de 128 bytes** y `loop()` escribe
+**un byte por pasada, solo si la EEPROM está lista** (`eeprom_is_ready()`): el lazo nunca espera a la EEPROM. Si el
+anillo se llenara, se pierde el renglón (se cuenta), no la prueba.
+
+| Periodo | Una rueda (17 B) | Tres ruedas (50 B) |
+|---|---|---|
+| 2 ms | 1 de cada 34 (68 ms) | 1 de cada 100 (200 ms) |
+| 5 ms | 1 de cada 14 (70 ms) | 1 de cada 40 (200 ms) |
+| 10 ms | 1 de cada 7 (70 ms) | 1 de cada 20 (200 ms) |
+| 25 ms | 1 de cada 3 (75 ms) | 1 de cada 8 (200 ms) |
+
+Cada renglón guardado lleva su tiempo (`t`, 16 bits, 65 s máximo), así que el volcado sale con las marcas de tiempo
+correctas a cualquier periodo. `periodo`, `velocidad` y la ventana viajan en el registro de `auto` y se aplican en el
+arranque sin computadora (ojo: el registro `auto` cambió de tamaño; un `auto` guardado con el firmware anterior se
+ignora, hay que volver a armarlo). Los tests `test_autonomo` revisan que a 2, 5 y 10 ms, con una EEPROM que tarda 4 ms
+por byte, no se pierde ningún renglón y no se escribe más de un byte por pasada.
+
+### Qué no pude probar sin la placa
+
+- Los tiempos de ciclo de las ESP32 y de la Mega con las ruedas girando (la Mega se midió solo con ruedas trabadas).
+- El costo real de `micros()` dentro del interrupt y cuántos renglones se pierden a 2 ms con tres ruedas.
+- `velocidad tiempo` con el encoder real (en el simulador los flancos se marcan por interpolación, sin ruido).
+
 ## 9. Comandos
 
 Los ajustes solo se cambian con los motores parados. Durante una prueba solo se aceptan
@@ -888,7 +1135,10 @@ Los ajustes solo se cambian con los motores parados. Durante una prueba solo se 
 | `pwmmax <v>` | Tope del PWM (1–255, por defecto 180) |
 | `ppr <v>`, `alpha <v>` | Pulsos por vuelta (x1) y filtro del encoder |
 | `encoder x1\|x2\|x2d\|x4` | Modo de conteo (x4 = dirección del encoder, solo ESP32; x2d = dirección del encoder, solo Mega) |
-| `periodo 10\|25` | Periodo de control en ms |
+| `periodo <ms>` | Periodo de control en ms, de 2 a 50 (por defecto 25); lo valida contra `tiempos` (sección 8b) |
+| `tiempos [reset]` | Tiempo del ciclo de control: promedio, máximo, jitter, overruns |
+| `velocidad conteo\|ventana [ms]\|tiempo` | Cómo se mide la velocidad (por defecto `conteo`) |
+| `decimar <n>` | Manda 1 de cada n renglones por serie |
 | `freno 0\|1` | Con PWM 0: libre (IN1=IN2=L, como el robot) o freno (IN1=IN2=H) |
 | `despues <ms>` | Reposo al final de cada prueba (100–10000, por defecto 500) |
 | `watchdog <ms>` | Tiempo sin comandos antes de apagar (200–30000) |
@@ -903,7 +1153,7 @@ Los ajustes solo se cambian con los motores parados. Durante una prueba solo se 
 
 | Comando | Qué hace |
 |---|---|
-| `auto <prueba> [parámetros]` | Guarda en la EEPROM la prueba (`escalon`, `zona`, `pid`, `vueltas`, `rueda`, `omni`, `secuencia`) y los ajustes actuales; corre una vez, sola, al encender sin USB |
+| `auto <prueba> [parámetros]` | Guarda en la EEPROM (Mega) o en LittleFS (ESP32) la prueba (`escalon`, `zona`, `pid`, `vueltas`, `rueda`, `omni`, `secuencia`) y los ajustes actuales; corre una vez, sola, al encender sin USB |
 | `auto estado` / `auto off` | Muestra lo guardado / desarma |
 | `volcar` | Manda el registro de la última prueba autónoma, con el CSV de siempre |
 | `imu` | Escanea el I2C y muestra la MPU-6050 unos segundos |
@@ -996,14 +1246,14 @@ La Mega usa **500000** (921600 tiene demasiado error a 16 MHz); ver la sección 
 | Ningún motor se mueve | STBY (GPIO8). Batería conectada. Pines en `config.h`. |
 | `# AVISO ... trabado` | Rueda trabada, encoder desconectado, o zona muerta > 100. |
 | `motivo=encoder_al_reves` | En x4, A/B al revés o motor invertido: `encinvertir <i> 1`. |
-| `# AVISO se perdieron N renglones` | La compu no lee tan rápido: cierra otros programas, o usa `periodo 25`. |
+| `# AVISO se perdieron N renglones` | La compu no lee tan rápido: cierra otros programas, o usa `decimar <n>` o `periodo 25`. |
 | `# AVISO watchdog` | A mano: `watchdog 10000`. Con el script: el cable USB. |
 | `medida` siempre en 0 pero gira | Cable del encoder, pines en `config.h`, módulo con PSRAM octal (GPIO33–37). |
 | `encoder x4` dice que falta el canal B | `enc_b` de alguna rueda en `config.h` es -1. |
 | (Mega) El monitor muestra basura | Velocidad: el monitor debe ir a **500000** (`pio device monitor -e mega`). |
 | (Mega) El script no contesta al abrir | La Mega se reinicia al abrir el puerto: usa `--placa mega` (espera 2 s) y no tengas el monitor abierto. |
 | (Mega) `encoder x4` da `# ERROR` | Es normal: en la Mega usa `x2d` (dirección del encoder) o `x2`. |
-| (Mega) `# AVISO se perdieron N renglones` | El enlace o el formateo no alcanzan: `periodo 25`, o menos decimales en `telemetria_formato.cpp`. |
+| (Mega) `# AVISO se perdieron N renglones` | El enlace o el formateo no alcanzan: `decimar <n>`, `periodo 25`, o menos decimales en `telemetria_formato.cpp`. |
 | (Mega) Encendí con baterías y no corrió la prueba | ¿`auto estado` dice armada? ¿El arranque fue por reset externo (botón, o abriste el monitor)? Apaga y enciende con las baterías, sin USB. |
 | (Mega) `volcar` dice `no hay datos` | La prueba no llegó a empezar (¿se canceló por bytes en el puerto?) o es de otra placa. Mira el LED: lento = esperó, fijo = corrió. |
 | (Mega) `volcar` dice `la prueba no termino` | Se cortó la energía a media prueba: solo salen los renglones confirmados. |

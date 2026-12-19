@@ -26,12 +26,18 @@ namespace cores {
 // Creates the queues, the two tasks and the timer. Call it at the end of setup().
 bool init(TestRunner& tests);
 
-#ifdef __AVR__
-// Arduino Mega (nucleos_avr.cpp): there are no tasks, so loop() calls this all the time.
-void poll();
 // How many bytes have come in on the serial port since boot (the autonomous mode uses it to
 // notice a computer).
 uint32_t rxCount();
+
+#ifdef __AVR__
+// Arduino Mega (nucleos_avr.cpp): there are no tasks, so loop() calls this all the time.
+void poll();
+#else
+// ESP32: hands a command line to the control task, from any other task (the autonomous mode
+// uses it, because everything that touches the TestRunner must run there). False if the
+// queue is full.
+bool submit(const char* line);
 #endif
 
 }  // namespace cores

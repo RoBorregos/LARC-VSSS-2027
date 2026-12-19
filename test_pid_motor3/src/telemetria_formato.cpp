@@ -39,26 +39,35 @@ size_t formatSingle(const SingleRow& f, char* buf, size_t n) {
   return clampLength(length, n);
 }
 
-size_t formatOmni(const OmniRow& f, char* buf, size_t n) {
-  int length = snprintf(buf, n, "%lu,%s,%u,%.3f,%.3f,%.3f,%.4f,",
-                        static_cast<unsigned long>(f.t_ms), f.mode, static_cast<unsigned>(f.step),
-                        static_cast<double>(f.ref[0]), static_cast<double>(f.ref[1]),
-                        static_cast<double>(f.ref[2]), static_cast<double>(f.factor));
-  for (int k = 0; k < 3 && length > 0 && static_cast<size_t>(length) < n; ++k) {
-    const control::WheelTelemetry& r = f.r[k];
-    length += snprintf(buf + length, n - length, "%.3f,%.4f,%d,%.2f,%.2f,",
-                       static_cast<double>(r.target), static_cast<double>(r.measured), r.pwm,
-                       static_cast<double>(r.p), static_cast<double>(r.i));
-  }
-  if (length > 0 && static_cast<size_t>(length) < n) {
-    length += snprintf(buf + length, n - length, "%.2f,%.4f,%.4f,%.4f,%u,%u,%u\n",
-                       static_cast<double>(f.vbat), static_cast<double>(f.measured_vel[0]),
-                       static_cast<double>(f.measured_vel[1]), static_cast<double>(f.measured_vel[2]),
-                       static_cast<unsigned>(f.r[0].flags),
-                       static_cast<unsigned>(f.r[1].flags),
-                       static_cast<unsigned>(f.r[2].flags));
+size_t formatOmniPart(const OmniRow& f, uint8_t part, char* buf, size_t n) {
+  int length = 0;
+  if (part == 0) {
+    length = snprintf(buf, n, "%lu,%s,%u,%.3f,%.3f,%.3f,%.4f,",
+                      static_cast<unsigned long>(f.t_ms), f.mode, static_cast<unsigned>(f.step),
+                      static_cast<double>(f.ref[0]), static_cast<double>(f.ref[1]),
+                      static_cast<double>(f.ref[2]), static_cast<double>(f.factor));
+  } else if (part >= 1 && part <= 3) {
+    const control::WheelTelemetry& r = f.r[part - 1];
+    length = snprintf(buf, n, "%.3f,%.4f,%d,%.2f,%.2f,",
+                      static_cast<double>(r.target), static_cast<double>(r.measured), r.pwm,
+                      static_cast<double>(r.p), static_cast<double>(r.i));
+  } else {
+    length = snprintf(buf, n, "%.2f,%.4f,%.4f,%.4f,%u,%u,%u\n",
+                      static_cast<double>(f.vbat), static_cast<double>(f.measured_vel[0]),
+                      static_cast<double>(f.measured_vel[1]), static_cast<double>(f.measured_vel[2]),
+                      static_cast<unsigned>(f.r[0].flags),
+                      static_cast<unsigned>(f.r[1].flags),
+                      static_cast<unsigned>(f.r[2].flags));
   }
   return clampLength(length, n);
+}
+
+size_t formatOmni(const OmniRow& f, char* buf, size_t n) {
+  size_t total = 0;
+  for (uint8_t part = 0; part < OMNI_PARTS && total + 1 < n; ++part) {
+    total += formatOmniPart(f, part, buf + total, n - total);
+  }
+  return total;
 }
 
 size_t formatOutput(const Output& s, char* buf, size_t n) {

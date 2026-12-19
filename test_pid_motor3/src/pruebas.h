@@ -14,6 +14,7 @@
 #include "control/cinematica.h"
 #include "control/rueda.h"
 #include "control/seguridad.h"
+#include "medicion_ciclo.h"
 #include "telemetria.h"
 
 enum class Mode : uint8_t { Stopped, OpenStep, DeadZone, PID, Turns, Wheel, Omni, Sequence };
@@ -33,6 +34,12 @@ struct Settings {
   bool keep_sign = false;     // false = like the robot (PWM 0 reads as "+")
   bool through_zero = true;       // through-zero reversals without channel B
   float omni_max_rps = OMNI_MAX_RPS_DEFAULT;
+  // Speed measurement ("velocidad conteo|ventana|tiempo"). Default = counts, as always.
+  control::SpeedMethod speed_method = control::SpeedMethod::Count;
+  uint32_t window_ms = control::Encoder::DEFAULT_WINDOW_MS;
+  // Serial telemetry: 1 row of every `decimation` ("decimar <n>"). The EEPROM log of the
+  // autonomous mode has its own rate (registro.h) and ignores this.
+  uint32_t decimation = 1;
 };
 
 // Where the CSV rows go instead of the serial port (the Mega's autonomous mode stores them
@@ -88,6 +95,17 @@ class TestRunner {
   // touching the motors. "auto" uses it to validate a test line.
   void setDryRun(bool on) { dry_run_ = on; }
 
+  // --- Timing of the control cycle (the "tiempos" command) ---
+  CycleTiming& timing() { return timing_; }
+  const CycleTiming& timing() const { return timing_; }
+  // The row counters of the serial telemetry (rows made / sent / skipped by "decimar").
+  uint32_t rowsMade() const { return rows_made_; }
+  uint32_t rowsSent() const { return rows_sent_; }
+  // Checks the serial link can carry the rows of this test; prints "# AVISO" if it can't.
+  // Returns the minimum "decimar" that would fit (1 = it fits as it is).
+  uint32_t checkBandwidth(bool print);
+  uint32_t encoderPeriodMs() const { return encoderPeriodFor(settings_.period_ms); }
+
   // --- Settings ---
   Settings& settings() { return settings_; }
   control::Wheel& wheel(int i) { return wheels_[i]; }
@@ -108,6 +126,7 @@ class TestRunner {
   void checkTurnsGoal();
   void singleRow(uint32_t t);
   void omniRow(uint32_t t);
+  bool takeThisRow();   // decimation: is this control cycle's row one of the sent ones?
   void driveThree(float dt_s);   // closed loop on the three wheels with their targets
   void setRobotVelocity(float vx, float vy, float w);
 
@@ -156,4 +175,8 @@ class TestRunner {
   float ref_[3] = {0, 0, 0};
   float factor_ = 1.0f;
   uint8_t csv_step_ = 0;
+
+  CycleTiming timing_;
+  uint32_t rows_made_ = 0;   // rows built since the test started
+  uint32_t rows_sent_ = 0;   // rows handed to the telemetry (1 of every `decimation`)
 };

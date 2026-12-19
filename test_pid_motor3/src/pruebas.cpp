@@ -52,6 +52,11 @@ void TestRunner::applySettings() {
     r.setPwmMax(settings_.pwm_max);
     r.encoder.setPPR(settings_.ppr);
     r.encoder.setAlpha(settings_.alpha);
+    r.encoder.setSamplePeriod(static_cast<float>(encoderPeriodMs()) * 1e-3f);
+    if (r.encoder.speedMethod() != settings_.speed_method ||
+        r.encoder.windowMs() != settings_.window_ms) {
+      r.encoder.setSpeedMethod(settings_.speed_method, settings_.window_ms);
+    }
     r.encoder.setKeepSignAtZero(settings_.keep_sign);
     r.motor.setStopMode(settings_.stop_mode);
     r.reverse.enabled = settings_.through_zero;
@@ -148,7 +153,7 @@ void TestRunner::printConfig() {
       static_cast<double>(p.ki), static_cast<double>(p.kd), static_cast<double>(p.max_output),
       static_cast<double>(p.min_output), static_cast<double>(p.error_threshold),
       p.reset_within_threshold, p.one_direction_only, p.fix_clamp, p.fix_reset,
-      static_cast<unsigned long>(settings_.period_ms), static_cast<unsigned long>(ENCODER_PERIOD_MS),
+      static_cast<unsigned long>(settings_.period_ms), static_cast<unsigned long>(encoderPeriodMs()),
       static_cast<unsigned long>(settings_.watchdog_ms),
       (PWM_STALL < settings_.pwm_max) ? PWM_STALL : settings_.pwm_max,
       static_cast<double>(battery_.voltage()));
@@ -158,7 +163,7 @@ void TestRunner::printConfig() {
       "fix_unadir=%d vbat=%.2f vbat_fuente=%s compensar=%d vnom=%.2f vpiso=%.2f "
       "trabado_ms=%lu trabado_accion=%s trabado_pwm=%d despues_ms=%lu "
       "ki_ruedas=%.1f/%.1f/%.1f invertidos=%d/%d/%d enc_invertidos=%d/%d/%d "
-      "omni_max_rps=%.2f rueda_prueba=%d\n",
+      "omni_max_rps=%.2f rueda_prueba=%d velocidad=%s ventana_ms=%lu decimar=%lu\n",
       modeName(settings_.encoder_mode), modeOwnDirection(settings_.encoder_mode) ? "encoder" : "pwm",
       settings_.stop_mode == StopMode::Brake, settings_.keep_sign, settings_.through_zero, p.fix_one_dir,
       static_cast<double>(battery_.voltage()), sourceName(battery_.source()), battery_.compensate,
@@ -170,7 +175,9 @@ void TestRunner::printConfig() {
       static_cast<double>(wheels_[2].pid.params.ki), wheels_[0].motorInverted(),
       wheels_[1].motorInverted(), wheels_[2].motorInverted(), wheels_[0].encoderInverted(),
       wheels_[1].encoderInverted(), wheels_[2].encoderInverted(),
-      static_cast<double>(settings_.omni_max_rps), settings_.test_wheel);
+      static_cast<double>(settings_.omni_max_rps), settings_.test_wheel,
+      speedMethodName(r.encoder.activeMethod()), static_cast<unsigned long>(settings_.window_ms),
+      static_cast<unsigned long>(settings_.decimation));
 }
 
 // ============================================================================
@@ -190,8 +197,11 @@ void TestRunner::startTest(Mode next, bool three_wheels) {
   ref_[0] = ref_[1] = ref_[2] = 0.0f;
   factor_ = 1.0f;
   csv_step_ = 0;
+  rows_made_ = 0;
+  rows_sent_ = 0;
 
   printConfig();
+  checkBandwidth(true);
   TELEMETRY_TEXT("# INICIO modo=%s\n", modeName(next));
   TELEMETRY_TEXT("%s", three_wheels ? telemetry::omniHeader() : telemetry::singleHeader());
 
@@ -406,7 +416,70 @@ void TestRunner::checkTurnsGoal() {
 // Rows
 // ============================================================================
 
+// Decimation of the serial rows: the first row always goes, then 1 of every n.
+bool TestRunner::takeThisRow() {
+  const uint32_t n = settings_.decimation < 1 ? 1 : settings_.decimation;
+  const bool take = (rows_made_ % n) == 0;
+  ++rows_made_;
+  if (take) ++rows_sent_;
+  return take;
+}
+
+// Can the serial link carry this test's rows? A sample row with the widest numbers it can
+// have is formatted to know its length. rows/s x bytes must stay under SERIAL_USABLE_FRACTION
+// of baud/10 (8N1 = 10 bits per byte). Returns the smallest "decimar" that fits.
+uint32_t TestRunner::checkBandwidth(bool print) {
+  char buf[288];
+  size_t bytes;
+  if (three_wheels_) {
+    OmniRow f{};
+    f.t_ms = 59999;
+    f.mode = "secuencia";
+    f.step = 9;
+    f.factor = 0.9999f;
+    for (int k = 0; k < 3; ++k) {
+      f.ref[k] = -0.999f;
+      f.measured_vel[k] = -0.9999f;
+      f.r[k].target = -9.999f;
+      f.r[k].measured = -9.9999f;
+      f.r[k].pwm = -255;
+      f.r[k].p = f.r[k].i = -999.99f;
+      f.r[k].flags = 127;
+    }
+    f.vbat = 8.40f;
+    bytes = telemetry::formatOmni(f, buf, sizeof(buf));
+  } else {
+    SingleRow f{};
+    f.t_ms = 59999;
+    f.mode = "escalon";
+    f.r.target = -9.999f;
+    f.r.measured = -9.9999f;
+    f.r.pwm = -255;
+    f.r.pulses = -9999;
+    f.r.p = f.r.i = f.r.d = -999.99f;
+    f.r.flags = 127;
+    f.vbat = 8.40f;
+    bytes = telemetry::formatSingle(f, buf, sizeof(buf));
+  }
+  const float capacity = static_cast<float>(BAUD_RATE) / 10.0f * SERIAL_USABLE_FRACTION;  // bytes/s
+  const float per_second = 1000.0f / static_cast<float>(settings_.period_ms);   // rows/s, no decimation
+  const float need = per_second * static_cast<float>(bytes);
+  uint32_t min_decimation = static_cast<uint32_t>(need / capacity);
+  if (static_cast<float>(min_decimation) * capacity < need) ++min_decimation;
+  if (min_decimation < 1) min_decimation = 1;
+  if (print && min_decimation > settings_.decimation) {
+    TELEMETRY_TEXT("# AVISO con periodo %lu ms cada renglon pesa %u bytes: %.0f B/s contra %.0f B/s "
+                      "utiles a %lu baudios. Se van a perder renglones: usa 'decimar %lu' o mas\n",
+                      static_cast<unsigned long>(settings_.period_ms), static_cast<unsigned>(bytes),
+                      static_cast<double>(need / static_cast<float>(settings_.decimation)),
+                      static_cast<double>(capacity), static_cast<unsigned long>(BAUD_RATE),
+                      static_cast<unsigned long>(min_decimation));
+  }
+  return min_decimation;
+}
+
 void TestRunner::singleRow(uint32_t t) {
+  if (!sink_ && !takeThisRow()) return;
   SingleRow f{};
   f.t_ms = t;
   f.mode = modeName(mode_);
@@ -420,6 +493,7 @@ void TestRunner::singleRow(uint32_t t) {
 }
 
 void TestRunner::omniRow(uint32_t t) {
+  if (!sink_ && !takeThisRow()) return;
   OmniRow f{};
   f.t_ms = t;
   f.mode = modeName(mode_);

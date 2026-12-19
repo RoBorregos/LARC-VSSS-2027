@@ -76,16 +76,35 @@ size_t formatOutput(const Output& s, char* buf, size_t n);
 // The same formatting for one row, without an Output (the Mega has no Output queue).
 size_t formatSingle(const SingleRow& f, char* buf, size_t n);
 size_t formatOmni(const OmniRow& f, char* buf, size_t n);
+// An OmniRow in OMNI_PARTS pieces, so the Mega can format it between control ticks instead of
+// in one block of ~2.5 ms (printf with floats is slow on an AVR). Part 0 is the head, parts
+// 1..3 are the three wheels, part 4 is the tail. Concatenated they are exactly formatOmni().
+constexpr uint8_t OMNI_PARTS = 5;
+size_t formatOmniPart(const OmniRow& f, uint8_t part, char* buf, size_t n);
+
+// Rows lost because the transport was full, since init() (they were also announced with
+// "# AVISO se perdieron ..."). "tiempos" prints it.
+uint32_t droppedTotal();
 
 #ifdef __AVR__
 // --- Arduino Mega only (telemetria_avr.cpp) ---
 // Like text(), but the format string is in flash (PSTR). 8 KB of RAM can't hold ~10 KB
 // of message strings, so every call with a literal goes through TELEMETRY_TEXT.
 void text_P(const char* fmt_P, ...);
-// Sends what is queued, without blocking. Call it from loop() as often as you can.
-void pump();
-// While muted, text() / text_P() print nothing (the autonomous test: nobody is reading).
+// Sends what is queued, without blocking. Call it from loop() as often as you can. It
+// formats at most one piece of a row per call, and only if allow_format is true (the loop
+// passes false when the next control tick is too close for even one piece).
+void pump(bool allow_format = true);
+#endif
+
+// While muted, text() and the rows print nothing (the autonomous test: nobody is reading).
 void setMuted(bool muted);
+
+#ifndef __AVR__
+// Like text() for a line that was already formatted, but it WAITS for room in the output queue
+// instead of dropping it. For "volcar" (thousands of lines from the control task, at the pace
+// of the serial port). Never use it from the control cycle of a running test.
+void textBlocking(const char* line);
 #endif
 
 }  // namespace telemetry

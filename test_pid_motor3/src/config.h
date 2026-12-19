@@ -35,14 +35,10 @@
 #endif
 #endif
 
-// Autonomous mode (auto / volcar, see autonomo.h): only the Mega has it on the board. The
-// computer-side builds (native tests, simulator: no ARDUINO macro) compile it too, against
-// a RAM stand-in for the EEPROM, so it can be tested without the board.
-#if defined(BOARD_MEGA) || !defined(ARDUINO)
+// Autonomous mode (auto / volcar, see autonomo.h): on every board. The Mega keeps the log in
+// its EEPROM; the ESP32 boards in a LittleFS file; the computer-side builds (native tests,
+// simulator: no ARDUINO macro) use a RAM stand-in, so it can be tested without the board.
 #define AUTONOMO_DISPONIBLE 1
-#else
-#define AUTONOMO_DISPONIBLE 0
-#endif
 
 // Wheel order is the one robot.py uses (ANGLES_OMNI = 90, 180, 270) and the
 // one robot_camion uses (motorLeft, motorBack, motorRight):
@@ -98,28 +94,68 @@ constexpr int PIN_I2C_SCL = 36;
 // Extra1, Extra2). Listed here so nobody reuses them.
 constexpr int PIN_EXTRA1 = 37;
 constexpr int PIN_EXTRA2 = 38;
+
+// Status LED of the autonomous mode. The SuperMini's on-board LED is the RGB one on GPIO48
+// (a WS2812: it is driven with neopixelWrite, not digitalWrite).
+// TODO: CONFIRMAR: that your SuperMini has it on GPIO48; if not, change this pin (set
+// STATUS_LED_RGB to false for a plain LED, e.g. one on PIN_EXTRA1).
+constexpr int PIN_STATUS_LED = 48;
+constexpr bool STATUS_LED_RGB = true;
 #endif  // BOARD_ESP32S3
 
 #ifdef BOARD_ESP32
 // ----------------------------------------------------------------------------
 // Classic ESP32 (esp32dev), bench wiring only: it is not the robot's board.
-// GPIO34..39 are input-only and have NO internal pull-up or pull-down, which is
-// fine for the encoders (push-pull outputs, powered at 3.3 V) but they would need
-// an external pull-up if an encoder had open-collector outputs.
-// GPIO16/17 are used by the PSRAM on WROVER modules; on a WROOM (esp32dev) they
-// are free.
+// Pins as in "conexiones_esp32.pdf" (2 x TB6612FNG, 3 encoders, MPU-6050):
+//   driver 1: PWMA=4  AIN1=5  AIN2=13 (motor 1)   PWMB=14 BIN1=16 BIN2=17 (motor 2)
+//   driver 2: PWMA=18 AIN1=19 AIN2=15 (motor 3)   PWMB, BIN1, BIN2 to GND
+//   STBY of both drivers: GPIO23.   Encoders: C1 = channel A, C2 = channel B.
+// GPIO34..39 are input-only and have NO internal pull-up or pull-down: motor 2's
+// encoder (34, 35) is on them. That is fine for push-pull outputs powered at 3.3 V, but
+// they would need an external pull-up if an encoder had open-collector outputs.
+// GPIO16/17 are used by the PSRAM on WROVER modules; on a WROOM (esp32dev) they are free.
+// GPIO5 and GPIO15 are strapping pins (read at reset, pulled high): AIN2 of motor 3 is on
+// GPIO15, so it is high while the chip boots. It is harmless because STBY (GPIO23) has the
+// driver's internal pull-down, but do not add an external pull-down on GPIO15 or GPIO5.
 // ----------------------------------------------------------------------------
 inline constexpr WheelPins WHEEL_PINS[NUM_WHEELS] = {
   //  IN1 IN2 PWM ENC_A ENC_B
-  {  26, 27, 25,  34,  35, "A", "izquierda" },   // Motor 1
-  {  16, 17, 13,  36,  39, "B", "atras"     },   // Motor 2
-  {  18, 19, 23,  32,  33, "C", "derecha"   },   // Motor 3
+  {   5, 13,  4,  32,  33, "A", "izquierda" },   // Motor 1, driver 1 channel A
+  {  16, 17, 14,  34,  35, "B", "atras"     },   // Motor 2, driver 1 channel B
+  {  19, 15, 18,  25,  26, "C", "derecha"   },   // Motor 3, driver 2 channel A
 };
 
-constexpr int PIN_STBY = 4;
+constexpr int PIN_STBY = 23;   // shared by both drivers
+
+// Status LED of the autonomous mode: the dev board's own LED on GPIO2 (a plain LED).
+constexpr int PIN_STATUS_LED = 2;
+constexpr bool STATUS_LED_RGB = false;
 
 constexpr int PIN_I2C_SDA = 21;
 constexpr int PIN_I2C_SCL = 22;
+
+// A typo here must not reach the robot: no GPIO may be used twice.
+constexpr bool pinsAreUnique() {
+  int pins[NUM_WHEELS * 5 + 3] = {};
+  int n = 0;
+  for (int i = 0; i < NUM_WHEELS; ++i) {
+    pins[n++] = WHEEL_PINS[i].in1;
+    pins[n++] = WHEEL_PINS[i].in2;
+    pins[n++] = WHEEL_PINS[i].pwm;
+    pins[n++] = WHEEL_PINS[i].enc_a;
+    pins[n++] = WHEEL_PINS[i].enc_b;
+  }
+  pins[n++] = PIN_STBY;
+  pins[n++] = PIN_I2C_SDA;
+  pins[n++] = PIN_I2C_SCL;
+  for (int i = 0; i < n; ++i) {
+    for (int k = i + 1; k < n; ++k) {
+      if (pins[i] == pins[k]) return false;
+    }
+  }
+  return true;
+}
+static_assert(pinsAreUnique(), "a GPIO is assigned twice in BOARD_ESP32");
 #endif  // BOARD_ESP32
 
 #ifdef BOARD_MEGA
@@ -148,6 +184,10 @@ inline constexpr WheelPins WHEEL_PINS[NUM_WHEELS] = {
 };
 
 constexpr int PIN_STBY = 28;
+
+// STBY of driver 1 (motors 1 and 2) is wired to pin 29. setup() drives it HIGH
+// before any motor initialisation (see main.cpp).
+constexpr int STBY_DRIVER1 = 29;
 
 // I2C bus: MPU-6050 (AD0 = GND → address 0x68, INT not connected). Not used in this
 // test; the pins are the Mega's hardware I2C. The module takes 3.3 V while the Mega
@@ -252,12 +292,37 @@ constexpr float V_FLOOR = 6.0f;
 // ============================================================================
 // Loop timing
 // ============================================================================
-// A hardware timer (esp_timer) wakes the control task every 5 ms. The encoder
-// is read every 2 ticks (10 ms, like Motor::tick) and the PID runs every
-// 5 ticks (25 ms, like the robot) or every 2 ticks with "periodo 10".
-constexpr uint32_t TICK_PERIOD_MS = 5;
+// A hardware timer (esp_timer on the ESP32, micros() on the Mega) wakes the control
+// loop every TICK_PERIOD_MS = 1 ms. The control period is a whole number of ticks, so
+// "periodo <ms>" accepts any value from PERIOD_MIN_MS to PERIOD_MAX_MS. (It used to be a
+// 5 ms tick, which only allowed multiples of 5.)
+//
+// The encoder is read:
+//   * period < ENCODER_SYNC_BELOW_MS (20): right before each control cycle, so the PID
+//     always sees a fresh measurement and the encoder window equals the control period;
+//   * otherwise every ENCODER_PERIOD_MS = 10 ms, like Motor::tick in the robot. That is
+//     what the default (25 ms) has always done, so earlier tests stay comparable.
+constexpr uint32_t TICK_PERIOD_MS = 1;
 constexpr uint32_t ENCODER_PERIOD_MS = 10;
-constexpr uint32_t CONTROL_PERIOD_MS = 25;
+constexpr uint32_t ENCODER_SYNC_BELOW_MS = 20;
+constexpr uint32_t CONTROL_PERIOD_MS = 25;      // the default: do not change (comparable tests)
+constexpr uint32_t PERIOD_MIN_MS = 2;
+constexpr uint32_t PERIOD_MAX_MS = 50;
+// "periodo <ms>" is refused when the slowest cycle measured so far, times this, does not
+// fit in the period (the rest is headroom for serial and interrupts). See "tiempos".
+constexpr float PERIOD_HEADROOM = 1.5f;
+// How often the encoder is read for a given control period (see above).
+inline constexpr uint32_t encoderPeriodFor(uint32_t control_period_ms) {
+  return control_period_ms < ENCODER_SYNC_BELOW_MS ? control_period_ms : ENCODER_PERIOD_MS;
+}
+// A control cycle that starts later than this many periods after the previous one counts
+// as overrun ("ciclo atrasado").
+constexpr float OVERRUN_LATE_FACTOR = 1.5f;
+
+// Telemetry decimation: "decimar <n>" sends 1 of every n rows over serial.
+constexpr uint32_t DECIMATION_MAX = 1000;
+// A serial link is "full" for the bandwidth warning at this fraction of baud / 10.
+constexpr float SERIAL_USABLE_FRACTION = 0.8f;
 
 #ifdef BOARD_MEGA
 // 921600 has a large UBRR error on a 16 MHz AVR; 500000 is exact with U2X.
@@ -272,6 +337,11 @@ constexpr uint32_t BAUD_RATE = 921600;   // same as monitor_speed in platformio.
 constexpr uint32_t AUTO_WAIT_MS = 5000;      // after power-on, before the motors move
 constexpr uint32_t AUTO_MAX_MS = 60000;      // total time ceiling of an autonomous test
                                              // (the log stores time in 16 bits: 65 s at most)
+// ESP32 boards: the log is a LittleFS file. It keeps every control cycle (25 ms or the current
+// period) for at least AUTO_MIN_LOG_MS: if the file is too small for that at a short period,
+// the log keeps one row of every N instead.
+constexpr uint32_t AUTO_LOG_BYTES = 327680;  // 320 KB: 6547 three-wheel rows (32 s at 5 ms) or 19252 one-wheel rows
+constexpr uint32_t AUTO_MIN_LOG_MS = 30000;
 
 // ============================================================================
 // Safety

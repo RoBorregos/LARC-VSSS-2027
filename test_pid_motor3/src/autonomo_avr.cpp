@@ -17,7 +17,7 @@
 #include <avr/wdt.h>
 
 #include "autonomo.h"
-#include "autonomo_avr.h"
+#include "autonomo_placa.h"
 #include "config.h"
 #include "nucleos.h"
 #include "pruebas.h"
@@ -37,12 +37,14 @@ namespace autonomo {
 namespace {
 class EepromStore : public ByteStore {
  public:
-  uint16_t size() const override { return logrec::EEPROM_SIZE; }
-  uint8_t read(uint16_t addr) override { return eeprom_read_byte(reinterpret_cast<const uint8_t*>(addr)); }
+  uint32_t size() const override { return logrec::EEPROM_SIZE; }
+  uint8_t read(uint32_t addr) override {
+    return eeprom_read_byte(reinterpret_cast<const uint8_t*>(static_cast<uint16_t>(addr)));
+  }
   bool ready() override { return eeprom_is_ready(); }
   // "update": it reads first and only writes if the byte changes (less wear, less waiting).
-  void write(uint16_t addr, uint8_t value) override {
-    eeprom_update_byte(reinterpret_cast<uint8_t*>(addr), value);
+  void write(uint32_t addr, uint8_t value) override {
+    eeprom_update_byte(reinterpret_cast<uint8_t*>(static_cast<uint16_t>(addr)), value);
   }
 };
 }  // namespace
@@ -58,36 +60,9 @@ namespace autorun {
 
 namespace {
 
-enum class State : uint8_t { Idle, Waiting, Running, Done };
-
-constexpr uint32_t SLOW_BLINK_MS = 500;   // waiting
-constexpr uint32_t FAST_BLINK_MS = 100;   // finished or failed
-
 TestRunner* tests = nullptr;
-autonomo::LogRecorder recorder;
-State state = State::Idle;
-uint32_t wait_start_ms = 0;
 
 void led(bool on) { digitalWrite(PIN_STATUS_LED, on ? HIGH : LOW); }
-
-bool blink(uint32_t half_period_ms) { return ((millis() / half_period_ms) & 1) != 0; }
-
-void startRun() {
-  // The test prints nothing on its own: nobody is reading, and formatting costs time.
-  telemetry::setMuted(true);
-  const autonomo::StartResult r = autonomo::start(*tests, autonomo::defaultStore(), recorder);
-  if (r == autonomo::StartResult::Started) {
-    state = State::Running;
-    return;
-  }
-  telemetry::setMuted(false);
-  state = State::Done;   // fast blink = failure
-  if (r == autonomo::StartResult::NotRunning) {
-    TELEMETRY_TEXT("# AVISO la prueba autonoma no arranco (revisa 'auto estado')\n");
-  } else {
-    TELEMETRY_TEXT("# AVISO no pude leer la prueba guardada en la EEPROM\n");
-  }
-}
 
 }  // namespace
 
@@ -95,55 +70,21 @@ void begin(TestRunner& t) {
   tests = &t;
   pinMode(PIN_STATUS_LED, OUTPUT);
   led(false);
-
-  autonomo::AutoConfig cfg;
-  if (!autonomo::loadConfig(autonomo::defaultStore(), cfg) || !cfg.enabled) return;
-
-  if ((mcusr_at_boot & _BV(EXTRF)) != 0) {
-    TELEMETRY_TEXT("# AUTO hay una prueba armada ('%s') pero este arranque fue un reset externo "
-                      "(computadora o boton): no la corro. Enciende con las baterias, o 'auto off'\n",
-                      cfg.test);
-    return;
-  }
-  TELEMETRY_TEXT("# AUTO prueba armada: '%s' en %lu s. Cualquier cosa que llegue por serie la "
-                    "cancela\n", cfg.test, static_cast<unsigned long>(AUTO_WAIT_MS / 1000));
-  state = State::Waiting;
-  wait_start_ms = millis();
+  const autonomo::Why why =
+      (mcusr_at_boot & _BV(EXTRF)) != 0 ? autonomo::Why::ExternalReset : autonomo::Why::None;
+  autonomo::boot().begin(autonomo::defaultStore(), why, millis());
 }
 
 void poll() {
-  switch (state) {
-    case State::Idle:
-      led(tests != nullptr && tests->running());
-      break;
-
-    case State::Waiting:
-      led(blink(SLOW_BLINK_MS));
-      if (cores::rxCount() > 0) {
-        state = State::Idle;
-        TELEMETRY_TEXT("# AUTO cancelada: llego algo por serie (hay computadora). Sigue armada; "
-                          "'auto off' la quita\n");
-      } else if (millis() - wait_start_ms >= AUTO_WAIT_MS) {
-        startRun();
-      }
-      break;
-
-    case State::Running:
-      led(true);
-      recorder.service();
-      if (!tests->running()) {
-        autonomo::finish(*tests, recorder);
-        telemetry::setMuted(false);
-        state = State::Done;
-        TELEMETRY_TEXT("# AUTO termino: %s, %u filas guardadas. Apaga, conecta el USB y manda 'volcar'\n",
-                          tests->lastSummary().reason, recorder.rows());
-      }
-      break;
-
-    case State::Done:
-      led(blink(FAST_BLINK_MS));
-      break;
+  if (tests == nullptr) return;
+  autonomo::Boot& b = autonomo::boot();
+  const uint32_t now = millis();
+  switch (b.poll(now, cores::rxCount(), tests->running())) {
+    case autonomo::Boot::Todo::Start: b.startTest(*tests); break;
+    case autonomo::Boot::Todo::Finish: b.finishTest(*tests); break;
+    default: break;
   }
+  led(b.led(now, tests->running()));
 }
 
 }  // namespace autorun

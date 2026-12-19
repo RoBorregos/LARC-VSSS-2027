@@ -30,7 +30,7 @@ namespace {
 
 constexpr uint8_t ROW_SLOTS = 3;
 constexpr size_t ROW_BUFFER = 288;     // one formatted row (the longest is ~230 characters)
-constexpr uint8_t RING_FREE_TO_FORMAT = 64;   // format the next row when this much is still queued, at most
+constexpr uint8_t RING_FREE_TO_FORMAT = 128;   // format the next piece when this much is still queued, at most
 
 struct PendingRow {
   OutputType type;
@@ -49,6 +49,8 @@ PendingRow rows[ROW_SLOTS];
 uint8_t rows_first = 0;
 uint8_t rows_count = 0;
 uint16_t dropped = 0;
+uint32_t dropped_total = 0;
+uint8_t part = 0;          // next piece of rows[rows_first] to format (0 = not started)
 bool muted = false;
 
 uint8_t queued() { return static_cast<uint8_t>(head - tail); }
@@ -81,19 +83,32 @@ int streamPut(char c, FILE*) {
   return 0;
 }
 
-// Formats the oldest waiting row and puts it in the ring.
-void formatNextRow() {
+// Formats ONE PIECE of the oldest waiting row and puts it in the ring. A single-wheel row is
+// one piece; a three-wheel row is OMNI_PARTS (head, three wheels, tail), each well under a
+// millisecond, so the control loop never waits for a whole row (~2.5 ms on an AVR).
+void formatStep() {
   char buf[ROW_BUFFER];
   const PendingRow& r = rows[rows_first];
-  const size_t n = (r.type == OutputType::SingleRow) ? formatSingle(r.single, buf, sizeof(buf))
-                                                       : formatOmni(r.omni, buf, sizeof(buf));
-  rows_first = static_cast<uint8_t>((rows_first + 1) % ROW_SLOTS);
-  --rows_count;
+  size_t n;
+  bool last;
+  if (r.type == OutputType::SingleRow) {
+    n = formatSingle(r.single, buf, sizeof(buf));
+    last = true;
+  } else {
+    n = formatOmniPart(r.omni, part, buf, sizeof(buf));
+    ++part;
+    last = (part >= OMNI_PARTS);
+  }
+  if (last) {
+    part = 0;
+    rows_first = static_cast<uint8_t>((rows_first + 1) % ROW_SLOTS);
+    --rows_count;
+  }
   putBytes(buf, n);
 }
 
 void flushRows() {
-  while (rows_count > 0) formatNextRow();
+  while (rows_count > 0) formatStep();
 }
 
 void vprint(const char* fmt, va_list args, bool fmt_in_flash) {
@@ -111,6 +126,7 @@ void vprint(const char* fmt, va_list args, bool fmt_in_flash) {
 void store(const PendingRow& r) {
   if (rows_count >= ROW_SLOTS) {
     if (dropped < 65535) ++dropped;
+    ++dropped_total;
     return;
   }
   rows[(rows_first + rows_count) % ROW_SLOTS] = r;
@@ -119,10 +135,14 @@ void store(const PendingRow& r) {
 
 }  // namespace
 
+uint32_t droppedTotal() { return dropped_total; }
+
 bool init(unsigned) {
   head = tail = 0;
   rows_first = rows_count = 0;
   dropped = 0;
+  dropped_total = 0;
+  part = 0;
   return true;
 }
 
@@ -156,12 +176,13 @@ void row(const OmniRow& f) {
 
 void setMuted(bool m) { muted = m; }
 
-void pump() {
+void pump(bool allow_format) {
   drain(false);
-  // One row per call, and only when the ring is nearly empty: formatting takes
-  // milliseconds, so I do it between ticks, never several in a row.
+  if (!allow_format) return;
+  // One piece per call, and only when the ring is nearly empty: formatting takes
+  // a fraction of a millisecond per piece, so I do it between ticks, never several in a row.
   if (rows_count > 0 && queued() <= RING_FREE_TO_FORMAT) {
-    formatNextRow();
+    formatStep();
     return;
   }
   // Rows were lost: say so as soon as there is room, like the ESP32 boards do.
@@ -169,7 +190,7 @@ void pump() {
     const unsigned long lost = dropped;
     dropped = 0;
     text_P(PSTR("# AVISO se perdieron %lu renglones: la compu no alcanza a leer "
-                "(revisa los baudios o usa 'periodo 25')\n"),
+                "(revisa los baudios o usa 'decimar <n>')\n"),
            lost);
   }
 }

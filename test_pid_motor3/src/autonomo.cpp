@@ -71,26 +71,30 @@ const TestName* testOfLine(const char* line) {
   return findTest(word);
 }
 
+// One row of every N control cycles. The EEPROM is slow: N makes the bytes fit in its write
+// time. A fast file keeps every cycle, unless it wouldn't cover AUTO_MIN_LOG_MS.
+uint16_t planDecimation(ByteStore& s, uint8_t row_type, uint32_t period_ms) {
+  const uint8_t size = rowSize(row_type);
+  if (!s.bulk()) return baseDecimation(size, period_ms);
+  return baseDecimationFast(size, period_ms, s.size(), AUTO_MIN_LOG_MS);
+}
+
 uint8_t crc8(const uint8_t* d, size_t n) {
   uint8_t c = 0x5A;
   for (size_t i = 0; i < n; ++i) c = static_cast<uint8_t>(((c << 1) | (c >> 7)) ^ d[i]);
   return c;
 }
 
-void readBlock(ByteStore& s, uint16_t addr, void* out, size_t n) {
-  uint8_t* p = static_cast<uint8_t*>(out);
-  for (size_t i = 0; i < n; ++i) p[i] = s.read(static_cast<uint16_t>(addr + i));
+void readBlock(ByteStore& s, uint32_t addr, void* out, size_t n) { s.readBytes(addr, out, n); }
+
+void writeBlock(ByteStore& s, uint32_t addr, const void* in, size_t n) {
+  s.writeBytes(addr, static_cast<const uint8_t*>(in), n);
 }
 
-void writeBlock(ByteStore& s, uint16_t addr, const void* in, size_t n) {
-  const uint8_t* p = static_cast<const uint8_t*>(in);
-  for (size_t i = 0; i < n; ++i) s.write(static_cast<uint16_t>(addr + i), p[i]);
-}
-
-bool loadAt(ByteStore& s, uint16_t addr, AutoConfig& cfg) {
+bool loadAt(ByteStore& s, uint32_t addr, AutoConfig& cfg) {
   readBlock(s, addr, &cfg, sizeof(cfg));
   if (cfg.magic != MAGIC_CONFIG || cfg.version != VERSION_CONFIG) return false;
-  if (cfg.crc != crc8(reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg) - 1)) return false;
+  if (cfg.crc != crc8(reinterpret_cast<const uint8_t*>(&cfg), offsetof(AutoConfig, crc))) return false;
   cfg.test[sizeof(cfg.test) - 1] = '\0';
   return true;
 }
@@ -101,7 +105,15 @@ const char* stateName(uint8_t state) {
   return "vacio";
 }
 
-void emitTelemetry(const char* text, void*) { TELEMETRY_TEXT("%s", text); }
+// volcar on the ESP32 sends thousands of lines from the control task: they must wait for room
+// in the serial queue (a plain text() would drop them when it is full).
+void emitTelemetry(const char* text, void*) {
+#if defined(ARDUINO) && !defined(__AVR__)
+  telemetry::textBlocking(text);
+#else
+  TELEMETRY_TEXT("%s", text);
+#endif
+}
 
 }  // namespace
 
@@ -114,7 +126,7 @@ bool loadConfig(ByteStore& s, AutoConfig& cfg) { return loadAt(s, CONFIG_ADDR, c
 void saveConfig(ByteStore& s, AutoConfig& cfg) {
   cfg.magic = MAGIC_CONFIG;
   cfg.version = VERSION_CONFIG;
-  cfg.crc = crc8(reinterpret_cast<const uint8_t*>(&cfg), sizeof(cfg) - 1);
+  cfg.crc = crc8(reinterpret_cast<const uint8_t*>(&cfg), offsetof(AutoConfig, crc));
   writeBlock(s, CONFIG_ADDR, &cfg, sizeof(cfg));
 }
 
@@ -130,6 +142,11 @@ void captureConfig(TestRunner& p, const char* test_line, AutoConfig& cfg) {
     if (p.wheel(i).motorInverted()) cfg.motor_inverted |= static_cast<uint8_t>(1 << i);
     if (p.wheel(i).encoderInverted()) cfg.encoder_inverted |= static_cast<uint8_t>(1 << i);
   }
+  // The stuck-wheel settings also apply to the three wheels at once.
+  const StallConfig& sc = p.wheel(0).stall.cfg;
+  cfg.stall_ms = static_cast<uint16_t>(lroundf(sc.time_s * 1000.0f));
+  cfg.stall_action = static_cast<uint8_t>(sc.action);
+  cfg.stall_pwm = static_cast<uint8_t>(sc.pwm_limit < 1 ? 1 : (sc.pwm_limit > 255 ? 255 : sc.pwm_limit));
   const PIDParams& q = p.wheel(0).pid.params;   // these apply to the three wheels at once
   cfg.max_output = q.max_output;
   cfg.min_output = q.min_output;
@@ -149,6 +166,8 @@ void captureConfig(TestRunner& p, const char* test_line, AutoConfig& cfg) {
   cfg.encoder = static_cast<uint8_t>(st.encoder_mode);
   cfg.test_wheel = static_cast<uint8_t>(st.test_wheel);
   cfg.period_ms = static_cast<uint8_t>(st.period_ms);
+  cfg.speed_method = static_cast<uint8_t>(st.speed_method);
+  cfg.window_ms = static_cast<uint16_t>(st.window_ms > 65535 ? 65535 : st.window_ms);
   cfg.stop_mode = static_cast<uint8_t>(st.stop_mode);
   cfg.enabled = 1;
 }
@@ -163,6 +182,9 @@ bool applyConfig(TestRunner& p, const AutoConfig& cfg) {
   st.after_ms = cfg.after_ms;
   st.test_wheel = (cfg.test_wheel < NUM_WHEELS) ? cfg.test_wheel : 0;
   st.period_ms = cfg.period_ms;
+  st.speed_method = (cfg.speed_method <= static_cast<uint8_t>(SpeedMethod::Time))
+                        ? static_cast<SpeedMethod>(cfg.speed_method) : SpeedMethod::Count;
+  st.window_ms = cfg.window_ms >= 1 ? cfg.window_ms : Encoder::DEFAULT_WINDOW_MS;
   st.stop_mode = static_cast<StopMode>(cfg.stop_mode);
   st.keep_sign = (cfg.flags & FLAG_KEEP_SIGN) != 0;
   st.through_zero = (cfg.flags & FLAG_THROUGH_ZERO) != 0;
@@ -181,6 +203,12 @@ bool applyConfig(TestRunner& p, const AutoConfig& cfg) {
     q.fix_reset = (cfg.flags & FLAG_FIX_RESET) != 0;
     q.fix_one_dir = (cfg.flags & FLAG_FIX_ONE_DIR) != 0;
     w.setInversion((cfg.motor_inverted >> i) & 1, (cfg.encoder_inverted >> i) & 1);
+    // A record with a nonsense value keeps the factory setting (loadDefaults() above).
+    if (cfg.stall_ms >= 50 && cfg.stall_ms <= 5000) w.stall.cfg.time_s = cfg.stall_ms / 1000.0f;
+    if (cfg.stall_action <= static_cast<uint8_t>(StallAction::Limit)) {
+      w.stall.cfg.action = static_cast<StallAction>(cfg.stall_action);
+    }
+    if (cfg.stall_pwm >= 1) w.stall.cfg.pwm_limit = cfg.stall_pwm;
   }
   const bool ok = p.setEncoderMode(static_cast<EncoderMode>(cfg.encoder));
   p.applySettings();
@@ -196,10 +224,14 @@ void LogRecorder::begin(ByteStore& s, uint8_t row_type, uint8_t mode, uint16_t b
   store_ = &s;
   row_type_ = row_type;
   row_size_ = rowSize(row_type);
-  capacity_ = capacityRows(row_size_);
+  capacity_ = capacityRows(row_size_, s.size());
   base_ = base_decimation < 1 ? 1 : base_decimation;
   skip_ = 0;
-  head_ = tail_ = 0;
+  bulk_ = s.bulk();
+  limit_ = s.ringBytes() < RING ? s.ringBytes() : RING;
+  chunk_ = s.chunkBytes() < 1 ? 1 : s.chunkBytes();
+  head_ = 0;
+  tail_ = 0;
   write_ptr_ = DATA_ADDR;
   byte_in_row_ = 0;
   rows_done_ = rows_queued_ = committed_ = commit_value_ = 0;
@@ -219,6 +251,9 @@ void LogRecorder::begin(ByteStore& s, uint8_t row_type, uint8_t mode, uint16_t b
   const float centi = vbat * 100.0f;
   hdr_.vbat_x100 = (centi <= 0.0f) ? 0 : clampU16(static_cast<uint32_t>(centi + 0.5f));
   writeHeader();
+  // A file: forget the rows of the previous run, so its length says how many rows are really
+  // there if the power goes out (loadHeader()).
+  s.truncate(DATA_ADDR);
 }
 
 void LogRecorder::writeHeader() {
@@ -237,19 +272,42 @@ bool LogRecorder::accept() {
     full_ = true;
     return false;
   }
-  if (RING - 1 - used() < row_size_) {   // the EEPROM can't keep up: lose this row, not the test
+  if (limit_ - 1 - used() < row_size_) {   // the store can't keep up: lose this row, not the test
     if (dropped_ < 65535) ++dropped_;
     return false;
   }
   ++rows_queued_;
-  skip_ = static_cast<uint16_t>(decimation(base_, rows_queued_, capacity_) - 1);
+  // The EEPROM slows down as it fills; a big file keeps the same rate to the end.
+  skip_ = static_cast<uint16_t>((bulk_ ? base_ : decimation(base_, rows_queued_, capacity_)) - 1);
   return true;
 }
 
 void LogRecorder::push(const uint8_t* bytes, uint8_t n) {
+  uint16_t h = head_;
   for (uint8_t i = 0; i < n; ++i) {
-    ring_[head_] = bytes[i];
-    head_ = static_cast<uint8_t>((head_ + 1) & MASK);
+    ring_[h] = bytes[i];
+    h = static_cast<uint16_t>((h + 1) & MASK);
+  }
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);   // the bytes first, then the index the reader looks at
+  head_ = h;
+}
+
+// n bytes of the ring just went into the store.
+void LogRecorder::advance(uint16_t n) {
+  write_ptr_ += n;
+  tail_ = static_cast<uint16_t>((tail_ + n) & MASK);
+  const uint32_t in_row = byte_in_row_ + n;
+  rows_done_ = static_cast<uint16_t>(rows_done_ + in_row / row_size_);
+  byte_in_row_ = static_cast<uint8_t>(in_row % row_size_);
+}
+
+// Bulk store: the whole ring, in pieces that don't wrap around the end of the array.
+void LogRecorder::drain() {
+  while (head_ != tail_) {
+    const uint16_t until_end = static_cast<uint16_t>(RING - tail_);
+    const uint16_t n = used() < until_end ? used() : until_end;
+    store_->writeBytes(write_ptr_, &ring_[tail_], n);
+    advance(n);
   }
 }
 
@@ -267,15 +325,21 @@ void LogRecorder::onRow(const OmniRow& f) {
 
 void LogRecorder::service() {
   if (store_ == nullptr) return;
+  if (bulk_) {
+    // One chunk at a time, only when a whole chunk is waiting: flash erases whole blocks, so a
+    // few big writes stall less than many small ones. finish() writes what is left.
+    const uint16_t n = used();
+    if (n < chunk_ || !store_->ready()) return;
+    const uint16_t until_end = static_cast<uint16_t>(RING - tail_);
+    const uint16_t take = until_end < chunk_ ? until_end : chunk_;
+    store_->writeBytes(write_ptr_, &ring_[tail_], take);
+    advance(take);
+    return;
+  }
   if (head_ != tail_) {
     if (!store_->ready()) return;
     store_->write(write_ptr_, ring_[tail_]);
-    ++write_ptr_;
-    tail_ = static_cast<uint8_t>((tail_ + 1) & MASK);
-    if (++byte_in_row_ == row_size_) {
-      byte_in_row_ = 0;
-      ++rows_done_;
-    }
+    advance(1);
     return;
   }
   // Nothing to write: from time to time, tell the header how many rows are really there, so
@@ -301,10 +365,13 @@ void LogRecorder::service() {
 
 void LogRecorder::finish(const char* reason, int32_t pulses, uint8_t pid_resets) {
   if (store_ == nullptr) return;
-  while (head_ != tail_) {   // the test is over: it is fine to wait for the EEPROM now
-    store_->write(write_ptr_, ring_[tail_]);
-    ++write_ptr_;
-    tail_ = static_cast<uint8_t>((tail_ + 1) & MASK);
+  if (bulk_) {
+    drain();
+  } else {
+    while (head_ != tail_) {   // the test is over: it is fine to wait for the EEPROM now
+      store_->write(write_ptr_, ring_[tail_]);
+      advance(1);
+    }
   }
   hdr_.rows = rows_queued_;
   hdr_.state = STATE_COMPLETE;
@@ -322,9 +389,18 @@ bool loadHeader(ByteStore& s, LogHeader& h) {
   if (h.state > STATE_COMPLETE) return false;
   if (h.row_type != ROW_SINGLE && h.row_type != ROW_OMNI) return false;
   if (h.row_size != rowSize(h.row_type)) return false;
-  if (h.rows > capacityRows(h.row_size)) return false;
+  if (h.rows > capacityRows(h.row_size, s.size())) return false;
   if (h.mode > static_cast<uint8_t>(Mode::Sequence)) return false;
   h.reason[sizeof(h.reason) - 1] = '\0';
+  // A file the power cut off in the middle (state "running"): the header's count is only the
+  // one of the start, but the file's length says what really got there.
+  if (h.state == STATE_RUNNING) {
+    const uint32_t len = s.length();
+    if (len > DATA_ADDR) {
+      const uint32_t real = (len - DATA_ADDR) / h.row_size;
+      if (real > h.rows) h.rows = static_cast<uint16_t>(real > capacityRows(h.row_size, s.size()) ? capacityRows(h.row_size, s.size()) : real);
+    }
+  }
   return true;
 }
 
@@ -346,8 +422,8 @@ StartResult start(TestRunner& p, ByteStore& s, LogRecorder& rec) {
 
   if (!applyConfig(p, cfg)) return StartResult::BadTest;
   const uint8_t period = static_cast<uint8_t>(p.settings().period_ms);
-  rec.begin(s, t->row_type, static_cast<uint8_t>(t->mode),
-            baseDecimation(rowSize(t->row_type), period), period, p.battery().voltage());
+  rec.begin(s, t->row_type, static_cast<uint8_t>(t->mode), planDecimation(s, t->row_type, period),
+            period, p.battery().voltage());
   p.setRowSink(&rec);
   p.setAutonomous(true, AUTO_MAX_MS);
 
@@ -371,16 +447,120 @@ void finish(TestRunner& p, LogRecorder& rec) {
 }
 
 // ============================================================================
+// Boot sequence
+// ============================================================================
+
+Boot::State Boot::begin(ByteStore& s, Why computer, uint32_t now_ms) {
+  store_ = &s;
+  state_ = State::Idle;
+  AutoConfig cfg;
+  if (!loadConfig(s, cfg) || !cfg.enabled) return state_;
+
+  if (computer == Why::ExternalReset) {
+    TELEMETRY_TEXT("# AUTO hay una prueba armada ('%s') pero este arranque fue un reset externo "
+                      "(computadora o boton): no la corro. Enciende con las baterias, o 'auto off'\n",
+                      cfg.test);
+    return state_;
+  }
+  if (computer == Why::UsbOpen) {
+    TELEMETRY_TEXT("# AUTO hay una prueba armada ('%s') pero el USB esta abierto desde una "
+                      "computadora: no la corro. Enciende con las baterias, o 'auto off'\n", cfg.test);
+    return state_;
+  }
+  TELEMETRY_TEXT("# AUTO prueba armada: '%s' en %lu s. Cualquier cosa que llegue por serie la "
+                    "cancela\n", cfg.test, static_cast<unsigned long>(AUTO_WAIT_MS / 1000));
+  state_ = State::Waiting;
+  wait_start_ms_ = now_ms;
+  return state_;
+}
+
+Boot::Todo Boot::poll(uint32_t now_ms, uint32_t rx_count, bool test_running) {
+  switch (state_) {
+    case State::Waiting:
+      if (rx_count > 0) {
+        state_ = State::Idle;
+        TELEMETRY_TEXT("# AUTO cancelada: llego algo por serie (hay computadora). Sigue armada; "
+                          "'auto off' la quita\n");
+      } else if (now_ms - wait_start_ms_ >= AUTO_WAIT_MS) {
+        state_ = State::Starting;
+        return Todo::Start;
+      }
+      break;
+    case State::Running:
+      rec_.service();
+      if (!test_running) {
+        state_ = State::Finishing;
+        return Todo::Finish;
+      }
+      break;
+    default:
+      break;
+  }
+  return Todo::Nothing;
+}
+
+void Boot::startTest(TestRunner& p) {
+  if (state_ != State::Starting || store_ == nullptr) return;
+  // The test prints nothing on its own: nobody is reading, and formatting costs time.
+  telemetry::setMuted(true);
+  const StartResult r = start(p, *store_, rec_);
+  if (r == StartResult::Started) {
+    state_ = State::Running;
+    return;
+  }
+  telemetry::setMuted(false);
+  state_ = State::Done;   // fast blink = failure
+  if (r == StartResult::NotRunning) {
+    TELEMETRY_TEXT("# AVISO la prueba autonoma no arranco (revisa 'auto estado')\n");
+  } else {
+    TELEMETRY_TEXT("# AVISO no pude leer la prueba guardada en la EEPROM\n");
+  }
+}
+
+void Boot::finishTest(TestRunner& p) {
+  if (state_ != State::Finishing) return;
+  finish(p, rec_);
+  telemetry::setMuted(false);
+  state_ = State::Done;
+  TELEMETRY_TEXT("# AUTO termino: %s, %u filas guardadas. Apaga, conecta el USB y manda 'volcar'\n",
+                    p.lastSummary().reason, rec_.rows());
+}
+
+bool Boot::led(uint32_t now_ms, bool test_running) const {
+  switch (state_) {
+    case State::Idle: return test_running;
+    case State::Waiting: return ((now_ms / SLOW_BLINK_MS) & 1) != 0;
+    case State::Done: return ((now_ms / FAST_BLINK_MS) & 1) != 0;
+    default: return true;   // starting, running, finishing
+  }
+}
+
+Boot& boot() {
+  static Boot b;
+  return b;
+}
+
+// ============================================================================
 // Commands
 // ============================================================================
 
 namespace {
 
-void printCapacity(uint8_t row_type, uint32_t period_ms) {
+void printCapacity(ByteStore& s, uint8_t row_type, uint32_t period_ms) {
   const uint8_t size = rowSize(row_type);
+  const uint16_t cap = capacityRows(size, s.size());
+  if (s.bulk()) {
+    const uint16_t every = planDecimation(s, row_type, period_ms);
+    TELEMETRY_TEXT("# AUTO registro %s: %u filas de %u bytes; guarda 1 de cada %u cada %lu ms "
+                      "(cubre ~%lu s)\n",
+                      row_type == ROW_OMNI ? "tres ruedas" : "una rueda", cap, size, every,
+                      static_cast<unsigned long>(period_ms),
+                      static_cast<unsigned long>(static_cast<uint32_t>(cap) * every * period_ms / 1000));
+    return;
+  }
   TELEMETRY_TEXT("# AUTO registro %s: %u filas de %u bytes; guarda 1 de cada %u cada %lu ms "
                     "(cubre ~%lu s; a todas las filas serian %lu s)\n",
-                    row_type == ROW_OMNI ? "tres ruedas" : "una rueda", capacityRows(size), size,
+                    row_type == ROW_OMNI ? "tres ruedas" : "una rueda", cap, size,
                     baseDecimation(size, period_ms), static_cast<unsigned long>(period_ms),
                     static_cast<unsigned long>(coverageMs(size, period_ms) / 1000),
                     static_cast<unsigned long>(coverageEveryRowMs(size, period_ms) / 1000));
@@ -393,6 +573,11 @@ void printStatus(ByteStore& s) {
                       static_cast<unsigned long>(AUTO_WAIT_MS / 1000));
   } else {
     TELEMETRY_TEXT("# AUTO desarmada\n");
+  }
+  if (loadConfig(s, cfg)) {
+    TELEMETRY_TEXT("# AUTO ajustes guardados: trabado_ms=%u trabado_accion=%s trabado_pwm=%u\n",
+                      cfg.stall_ms, actionName(static_cast<StallAction>(cfg.stall_action <= 1 ? cfg.stall_action : 0)),
+                      cfg.stall_pwm);
   }
   LogHeader h;
   if (loadHeader(s, h) && h.state != STATE_EMPTY) {
@@ -408,6 +593,10 @@ void printStatus(ByteStore& s) {
 
 void commandAuto(TestRunner& p, char* const* tok, int n) {
   ByteStore& s = defaultStore();
+  if (s.size() == 0) {
+    TELEMETRY_TEXT("# ERROR no puedo abrir el almacenamiento del modo autonomo (LittleFS)\n");
+    return;
+  }
   if (n == 0 || streq(tok[0], "estado")) {
     printStatus(s);
     return;
@@ -463,7 +652,7 @@ void commandAuto(TestRunner& p, char* const* tok, int n) {
   captureConfig(p, line, cfg);
   saveConfig(s, cfg);
   TELEMETRY_TEXT("# OK auto armada: '%s'\n", line);
-  printCapacity(t->row_type, p.settings().period_ms);
+  printCapacity(s, t->row_type, p.settings().period_ms);
   TELEMETRY_TEXT("# AUTO ahora desconecta el USB y enciende con las baterias: espera %lu s, corre "
                     "una vez y se apaga. Despues, con USB: volcar\n",
                     static_cast<unsigned long>(AUTO_WAIT_MS / 1000));
@@ -477,7 +666,7 @@ void commandAuto(TestRunner& p, char* const* tok, int n) {
 bool dump(TestRunner& p, ByteStore& s, Emit emit, void* ctx) {
   char buf[288];
   LogHeader h;
-  if (!loadHeader(s, h) || h.state == STATE_EMPTY || h.rows == 0) {
+  if (s.size() == 0 || !loadHeader(s, h) || h.state == STATE_EMPTY || h.rows == 0) {
     SNPRINTF(buf, "# ERROR no hay datos guardados en la EEPROM (haz 'auto ...' y enciende con baterias)\n");
     emit(buf, ctx);
     return false;
@@ -509,7 +698,7 @@ bool dump(TestRunner& p, ByteStore& s, Emit emit, void* ctx) {
 
   uint8_t raw[OMNI_SIZE];
   for (uint16_t i = 0; i < h.rows; ++i) {
-    readBlock(s, static_cast<uint16_t>(DATA_ADDR + i * h.row_size), raw, h.row_size);
+    readBlock(s, static_cast<uint32_t>(DATA_ADDR) + static_cast<uint32_t>(i) * h.row_size, raw, h.row_size);
     size_t len;
     if (h.row_type == ROW_OMNI) {
       OmniRow row;
@@ -532,9 +721,13 @@ bool dump(TestRunner& p, ByteStore& s, Emit emit, void* ctx) {
 void commandDump(TestRunner& p) { dump(p, defaultStore(), emitTelemetry, nullptr); }
 
 #ifndef ARDUINO
+namespace {
+ByteStore* override_store = nullptr;
+}
+void useStore(ByteStore* s) { override_store = s; }
 ByteStore& defaultStore() {
   static RamStore store;
-  return store;
+  return override_store != nullptr ? *override_store : static_cast<ByteStore&>(store);
 }
 #endif
 

@@ -162,7 +162,9 @@ void test_errors() {
   TEST_ASSERT_TRUE(contains(cmd(p, "escalon 300"), "# ERROR"));     // above pwm_max
   TEST_ASSERT_TRUE(contains(cmd(p, "omni 1 0 0"), "# ERROR limites"));
   TEST_ASSERT_TRUE(contains(cmd(p, "rueda 3 1"), "# ERROR"));
-  TEST_ASSERT_TRUE(contains(cmd(p, "periodo 15"), "# ERROR"));
+  TEST_ASSERT_TRUE(contains(cmd(p, "periodo 51"), "# ERROR"));      // 2..50 ms only
+  TEST_ASSERT_TRUE(contains(cmd(p, "periodo 1"), "# ERROR"));
+  TEST_ASSERT_TRUE(contains(cmd(p, "periodo abc"), "# ERROR"));
   TEST_ASSERT_TRUE(contains(cmd(p, "pid 30"), "# ERROR"));
   TEST_ASSERT_FALSE(p.stby());
 

@@ -101,7 +101,11 @@ void printHelp() {
       "#  defecto       regresa todo a config.h (menos el voltaje medido)\n");
   TELEMETRY_TEXT(
       "# --- Hardware y seguridad ---\n"
-      "#  encoder x1|x2|x2d|x4   periodo 10|25   freno 0|1   despues <ms>\n"
+      "#  encoder x1|x2|x2d|x4   freno 0|1   despues <ms>\n"
+      "#  periodo <ms>   periodo del PID, de 2 a 50 (por defecto 25); lo valida con 'tiempos'\n"
+      "#  tiempos [reset]  cuanto tarda el ciclo (encoder + PID + driver): promedio, max, jitter, overruns\n"
+      "#  velocidad conteo | ventana [ms] | tiempo   como se mide la velocidad (por defecto conteo)\n"
+      "#  decimar <n>    manda 1 renglon de cada n por serie (por defecto 1)\n"
       "#  bateria <V>   compensar 0|1   vnom <V>   vpiso <V>\n"
       "#  trabado <ms>  trabadoaccion apagar|limitar  trabadopwm <v>\n"
       "#  pwmmax <v>  ppr <v>  alpha <v>  watchdog <ms>  omnimax <rps>\n"
@@ -109,8 +113,8 @@ void printHelp() {
       "#  signocero 0|1  pasocero 0|1  config  ping  ayuda\n");
 #if AUTONOMO_DISPONIBLE
   TELEMETRY_TEXT(
-      "# --- Modo autonomo (sin computadora; Mega) ---\n"
-      "#  auto <prueba> [parametros]  guarda la prueba y los ajustes actuales en la EEPROM\n"
+      "# --- Modo autonomo (sin computadora) ---\n"
+      "#  auto <prueba> [parametros]  guarda la prueba y los ajustes actuales (EEPROM en la Mega, LittleFS en las ESP32)\n"
       "#                              (ej. auto pid 6 3 1500 1500). Sin USB, 5 s despues de encender\n"
       "#                              corre UNA vez y se apaga\n"
       "#  auto off | auto estado      desactiva / muestra lo guardado\n"
@@ -119,6 +123,48 @@ void printHelp() {
 #ifdef BOARD_MEGA
   TELEMETRY_TEXT("#  imu                         escanea el I2C y muestra la MPU-6050 unos segundos\n");
 #endif
+}
+
+// "tiempos": how long the control cycle takes on this board (see medicion_ciclo.h).
+void printTiming(TestRunner& p, bool reset) {
+  CycleTiming& tm = p.timing();
+  if (reset) {
+    tm.reset();
+    TELEMETRY_TEXT("# OK tiempos reiniciados\n");
+    return;
+  }
+  const Settings& st = p.settings();
+  TELEMETRY_TEXT("# TIEMPOS periodo_ms=%lu periodo_encoder_ms=%lu muestras=%lu "
+                    "(se mide solo mientras corre una prueba)\n",
+                    static_cast<unsigned long>(st.period_ms),
+                    static_cast<unsigned long>(p.encoderPeriodMs()),
+                    static_cast<unsigned long>(tm.samples()));
+  if (tm.samples() == 0) {
+    TELEMETRY_TEXT("# TIEMPOS sin mediciones: corre una prueba (ej. 'pid 3') y escribe 'tiempos' otra vez\n");
+    return;
+  }
+  TELEMETRY_TEXT("# TIEMPOS encoder_us promedio=%lu max=%lu | control_us promedio=%lu max=%lu | "
+                    "ciclo_us promedio=%lu max=%lu\n",
+                    static_cast<unsigned long>(tm.enc_us.mean()), static_cast<unsigned long>(tm.enc_us.peak()),
+                    static_cast<unsigned long>(tm.ctl_us.mean()), static_cast<unsigned long>(tm.ctl_us.peak()),
+                    static_cast<unsigned long>(tm.cycle_us.mean()), static_cast<unsigned long>(tm.cycle_us.peak()));
+  // Share of the time the loop spends in the control work (encoder + control cycles).
+  const double busy_us = static_cast<double>(tm.enc_us.mean()) * tm.enc_us.count() +
+                           static_cast<double>(tm.ctl_us.mean()) * tm.ctl_us.count();
+  const double span_us = static_cast<double>(tm.ctl_us.count()) * st.period_ms * 1000.0;
+  TELEMETRY_TEXT("# TIEMPOS jitter_us medio=%lu max=%lu | overruns=%lu (trabajo>periodo=%lu "
+                    "inicio_tarde=%lu) | cpu_control=%.1f%%\n",
+                    static_cast<unsigned long>(tm.jitterMeanUs()), static_cast<unsigned long>(tm.jitterMaxUs()),
+                    static_cast<unsigned long>(tm.overruns()), static_cast<unsigned long>(tm.overrunsWork()),
+                    static_cast<unsigned long>(tm.overrunsLate()),
+                    span_us > 0.0 ? 100.0 * busy_us / span_us : 0.0);
+  TELEMETRY_TEXT("# TIEMPOS peor_caso_us=%lu telemetria_us max=%lu | renglones hechos=%lu enviados=%lu "
+                    "perdidos=%lu | periodo_minimo_ms=%lu (margen x%.1f)\n",
+                    static_cast<unsigned long>(tm.worstCycleUs()),
+                    static_cast<unsigned long>(tm.pump_us.peak()), static_cast<unsigned long>(p.rowsMade()),
+                    static_cast<unsigned long>(p.rowsSent()),
+                    static_cast<unsigned long>(telemetry::droppedTotal()),
+                    static_cast<unsigned long>(tm.minPeriodMs()), static_cast<double>(PERIOD_HEADROOM));
 }
 
 void process(char* text, TestRunner& p) {
@@ -141,6 +187,7 @@ void process(char* text, TestRunner& p) {
     return;
   }
   if (streq(cmd, "config")) { p.printConfig(); return; }
+  if (streq(cmd, "tiempos")) { printTiming(p, streq(a1, "reset")); return; }
   if (streq(cmd, "ayuda") || streq(cmd, "?") || streq(cmd, "help")) { printHelp(); return; }
   if (streq(cmd, "cine")) {
     char buf[TEXT_MAX];
@@ -426,13 +473,76 @@ void process(char* text, TestRunner& p) {
     }
 
   } else if (streq(cmd, "periodo")) {
-    if (!readInt(a1, n) || (n != 10 && n != 25)) { ERROR_MSG("uso: periodo 10|25"); return; }
-    config.period_ms = static_cast<uint32_t>(n);
-    TELEMETRY_TEXT("# OK periodo_ms=%ld\n", n);
-    if (n == 10 && config.encoder_mode == EncoderMode::X1) {
-      TELEMETRY_TEXT("# AVISO periodo 10 con encoder x1: en la simulacion el ruido del PWM pasa "
-                        "de 1.39 a 4.29 (sigma). Usa 'encoder x2' o 'encoder x4'\n");
+    if (!readInt(a1, n) || n < static_cast<long>(PERIOD_MIN_MS) || n > static_cast<long>(PERIOD_MAX_MS)) {
+      ERROR_MSG("uso: periodo <ms>, entre 2 y 50 (por defecto 25)");
+      return;
     }
+    // The period has to fit what the board really takes ("tiempos"). Before any test has run
+    // there is nothing measured: the period is accepted, with a warning.
+    const CycleTiming& tm = p.timing();
+    if (!tm.fits(static_cast<uint32_t>(n))) {
+      TELEMETRY_TEXT("# ERROR periodo %ld ms no cabe: el peor ciclo medido (encoder + control) tarda %lu us "
+                        "(+ %lu us de telemetria) y con margen x%.1f pide al menos %lu ms. "
+                        "Mira 'tiempos'; 'tiempos reset' borra la medicion\n",
+                        n, static_cast<unsigned long>(tm.worstCycleUs()),
+                        static_cast<unsigned long>(tm.pump_us.peak()),
+                        static_cast<double>(PERIOD_HEADROOM),
+                        static_cast<unsigned long>(tm.minPeriodMs()));
+      return;
+    }
+    config.period_ms = static_cast<uint32_t>(n);
+    p.applySettings();   // the encoder filter keeps its time constant at the new reading period
+    TELEMETRY_TEXT("# OK periodo_ms=%ld periodo_encoder_ms=%lu\n", n,
+                      static_cast<unsigned long>(p.encoderPeriodMs()));
+    if (tm.samples() == 0) {
+      TELEMETRY_TEXT("# AVISO periodo sin medir: corre una prueba y mira 'tiempos' para saber si "
+                        "el ciclo cabe (a veces se pierden ciclos y lo dice ahi)\n");
+    }
+    if (n < 20 && config.encoder_mode == EncoderMode::X1 &&
+        config.speed_method == SpeedMethod::Count) {
+      TELEMETRY_TEXT("# AVISO periodo %ld con encoder x1 y velocidad conteo: llegan pocos pulsos por "
+                        "ciclo y la medida es muy ruidosa. Usa 'encoder x2d' (Mega) o 'x4' (ESP32) y "
+                        "'velocidad tiempo' (Mega) o 'velocidad ventana 20'\n", n);
+    }
+
+  } else if (streq(cmd, "velocidad")) {
+    if (a1 == nullptr) {
+      TELEMETRY_TEXT("# OK velocidad=%s ventana_ms=%lu (en uso: %s)\n",
+                        speedMethodName(config.speed_method), static_cast<unsigned long>(config.window_ms),
+                        speedMethodName(p.testWheel().encoder.activeMethod()));
+      return;
+    }
+    SpeedMethod m;
+    if (streq(a1, "conteo")) {
+      m = SpeedMethod::Count;
+    } else if (streq(a1, "ventana")) {
+      m = SpeedMethod::Window;
+    } else if (streq(a1, "tiempo")) {
+      m = SpeedMethod::Time;
+    } else {
+      ERROR_MSG("uso: velocidad conteo | velocidad ventana [ms] | velocidad tiempo [ms]");
+      return;
+    }
+    if (a2 != nullptr) {
+      if (!readInt(a2, n) || n < 1 || n > 500) { ERROR_MSG("la ventana va de 1 a 500 ms"); return; }
+      config.window_ms = static_cast<uint32_t>(n);
+    }
+    config.speed_method = m;
+    p.applySettings();
+    TELEMETRY_TEXT("# OK velocidad=%s ventana_ms=%lu\n", speedMethodName(m),
+                      static_cast<unsigned long>(config.window_ms));
+    if (m == SpeedMethod::Time && p.testWheel().encoder.activeMethod() != SpeedMethod::Time) {
+      TELEMETRY_TEXT("# AVISO esta placa no marca el tiempo de cada pulso: uso ventana de %lu ms\n",
+                        static_cast<unsigned long>(config.window_ms));
+    }
+
+  } else if (streq(cmd, "decimar")) {
+    if (!readInt(a1, n) || n < 1 || n > static_cast<long>(DECIMATION_MAX)) {
+      ERROR_MSG("uso: decimar <n>, de 1 a 1000 (manda 1 renglon de cada n por serie)");
+      return;
+    }
+    config.decimation = static_cast<uint32_t>(n);
+    TELEMETRY_TEXT("# OK decimar=%ld (1 renglon de cada %ld por serie)\n", n, n);
 
   } else if (streq(cmd, "freno")) {
     if (!readFlag(a1, b)) { ERROR_MSG("uso: freno 0|1"); return; }
@@ -540,15 +650,22 @@ void process(char* text, TestRunner& p) {
     int count = 0;
     while (count < 6 && words[count] != nullptr) ++count;
     autonomo::commandAuto(p, words, count);
-#else
-    ERROR_MSG("auto solo existe en la Mega (modo autonomo sin computadora)");
 #endif
 
   } else if (streq(cmd, "volcar")) {
 #if AUTONOMO_DISPONIBLE
     autonomo::commandDump(p);
-#else
-    ERROR_MSG("volcar solo existe en la Mega (lee el registro de la EEPROM)");
+#endif
+
+  } else if (streq(cmd, "_auto_arrancar") || streq(cmd, "_auto_fin")) {
+    // Internal: the ESP32's loop() asks the control task to start / close the autonomous test
+    // (the Mega does it directly). Ignored unless the boot sequence is waiting for it.
+#if AUTONOMO_DISPONIBLE
+    if (streq(cmd, "_auto_arrancar")) {
+      autonomo::boot().startTest(p);
+    } else {
+      autonomo::boot().finishTest(p);
+    }
 #endif
 
   } else if (streq(cmd, "imu")) {

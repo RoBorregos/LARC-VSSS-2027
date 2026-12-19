@@ -9,7 +9,9 @@
 
 #include <unity.h>
 
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -283,7 +285,7 @@ void test_service_writes_only_when_the_eeprom_is_ready() {
   class SlowStore : public RamStore {
    public:
     bool ready() override { return wait_ == 0; }
-    void write(uint16_t a, uint8_t v) override {
+    void write(uint32_t a, uint8_t v) override {
       RamStore::write(a, v);
       wait_ = 3;
       ++attempts_;
@@ -522,7 +524,7 @@ void test_a_cut_test_is_dumped_with_a_warning() {
   LogRecorder rec;
   TEST_ASSERT_EQUAL(static_cast<int>(autonomo::StartResult::Started),
                     static_cast<int>(autonomo::start(p.tests(), eeprom(), rec)));
-  for (int i = 0; i < 400; ++i) {                   // 2 s, then "the batteries die"
+  for (int i = 0; i < 2000; ++i) {                  // 2 s of 1 ms ticks, then "the batteries die"
     p.tick();
     for (int k = 0; k < 40; ++k) rec.service();
   }
@@ -530,6 +532,151 @@ void test_a_cut_test_is_dumped_with_a_warning() {
   TEST_ASSERT_TRUE(autonomo::dump(p.tests(), eeprom(), collect, &out));
   TEST_ASSERT_TRUE(contains(out, "estado=incompleto"));
   TEST_ASSERT_TRUE(contains(out, "# AVISO la prueba no termino"));
+}
+
+// Short periods: the log keeps up with an EEPROM that takes 4 ms per byte, never loses a row and
+// never makes the control loop wait (service() writes one byte at most and the control cycle only
+// copies bytes into a ring). At period P a row of N bytes is stored one in every ceil(4N/P).
+void test_autonomous_at_short_periods_keeps_up_with_a_slow_eeprom() {
+  for (int period : {2, 5, 10}) {
+    eeprom().clear();
+    SimulatedBoard p;
+    p.start();
+    cmd(p, "periodo " + std::to_string(period));
+    cmd(p, "auto pid 6 3 1000 1000");
+    p.takeOutput();
+    LogRecorder rec;
+    TEST_ASSERT_EQUAL(static_cast<int>(autonomo::StartResult::Started),
+                      static_cast<int>(autonomo::start(p.tests(), eeprom(), rec)));
+    const uint32_t t0 = p.timeMs();
+    int writes_per_tick_max = 0;
+    while (p.tests().running() && p.timeMs() - t0 < 20000) {
+      p.tick();                                     // 1 ms
+      // The EEPROM is ready once every 4 ms: at most one byte per 4 ticks.
+      if ((p.timeMs() & 3) == 0) {
+        const uint32_t before = eeprom().writes();
+        rec.service();
+        const int w = static_cast<int>(eeprom().writes() - before);
+        if (w > writes_per_tick_max) writes_per_tick_max = w;
+      }
+    }
+    autonomo::finish(p.tests(), rec);
+    char msg[100];
+    std::snprintf(msg, sizeof(msg), "periodo %d ms", period);
+    TEST_ASSERT_EQUAL_MESSAGE(0, rec.dropped(), msg);
+    TEST_ASSERT_TRUE_MESSAGE(rec.rows() > 10, msg);
+    TEST_ASSERT_TRUE_MESSAGE(writes_per_tick_max <= 1, msg);
+    // Stored rows are spaced by the base decimation of this period.
+    std::string out;
+    TEST_ASSERT_TRUE(autonomo::dump(p.tests(), eeprom(), collect, &out));
+    const std::vector<std::string> ls = lines(out);
+    std::vector<double> times;
+    for (const std::string& l : ls) {
+      if (!l.empty() && std::isdigit(static_cast<unsigned char>(l[0]))) times.push_back(std::atof(fields(l)[0].c_str()));
+    }
+    TEST_ASSERT_TRUE_MESSAGE(times.size() > 10, msg);
+    const double step = times[2] - times[1];
+    const double expect = baseDecimation(SINGLE_SIZE, static_cast<uint32_t>(period)) * period;
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(static_cast<float>(period), static_cast<float>(expect),
+                                     static_cast<float>(step), msg);
+  }
+}
+
+// What the log stores per second is set by the EEPROM, not by the period: at 2 ms a 17-byte row
+// is stored one in 34 (every 68 ms), the same ~68 ms as at 25 ms (one in 3, 75 ms).
+void test_log_rate_is_set_by_the_eeprom_not_by_the_period() {
+  TEST_ASSERT_EQUAL(34, baseDecimation(SINGLE_SIZE, 2));
+  TEST_ASSERT_EQUAL(14, baseDecimation(SINGLE_SIZE, 5));
+  TEST_ASSERT_EQUAL(7, baseDecimation(SINGLE_SIZE, 10));
+  TEST_ASSERT_EQUAL(3, baseDecimation(SINGLE_SIZE, 25));
+  TEST_ASSERT_EQUAL(100, baseDecimation(OMNI_SIZE, 2));
+  for (uint32_t period = 2; period <= 50; ++period) {
+    const uint32_t step_ms = baseDecimation(SINGLE_SIZE, period) * period;
+    TEST_ASSERT_TRUE(step_ms >= SINGLE_SIZE * EEPROM_MS_PER_BYTE);            // never faster than the EEPROM
+    TEST_ASSERT_TRUE(step_ms < SINGLE_SIZE * EEPROM_MS_PER_BYTE + period);    // and no slower than needed
+    TEST_ASSERT_TRUE(baseDecimation(OMNI_SIZE, period) <= 255);   // fits the header's 8 bits
+  }
+}
+
+// The speed method and its window travel in the EEPROM record to the autonomous run.
+void test_auto_config_keeps_period_and_speed_method() {
+  eeprom().clear();
+  SimulatedBoard p;
+  p.start();
+  cmd(p, "periodo 7");
+  cmd(p, "velocidad ventana 35");
+  cmd(p, "auto pid 6 3 500 500");
+  SimulatedBoard q;
+  q.start();
+  autonomo::AutoConfig cfg;
+  TEST_ASSERT_TRUE(autonomo::loadConfig(eeprom(), cfg));
+  TEST_ASSERT_TRUE(autonomo::applyConfig(q.tests(), cfg));
+  TEST_ASSERT_EQUAL(7, q.tests().settings().period_ms);
+  TEST_ASSERT_EQUAL(static_cast<int>(control::SpeedMethod::Window),
+                    static_cast<int>(q.tests().settings().speed_method));
+  TEST_ASSERT_EQUAL(35, q.tests().settings().window_ms);
+  TEST_ASSERT_EQUAL(7, q.tests().encoderPeriodMs());
+}
+
+// "trabado", "trabadoaccion" and "trabadopwm" travel in the record: the autonomous run uses them
+// instead of the factory 300 ms / apagar / 80, and "auto estado" shows them.
+void test_auto_config_keeps_the_stuck_wheel_settings() {
+  eeprom().clear();
+  SimulatedBoard a;
+  a.start();
+  cmd(a, "trabado 1200");
+  cmd(a, "trabadoaccion limitar");
+  cmd(a, "trabadopwm 65");
+  cmd(a, "auto pid 6 3 500 500");
+  const std::string estado = cmd(a, "auto estado");
+  TEST_ASSERT_TRUE(contains(estado, "trabado_ms=1200 trabado_accion=limitar trabado_pwm=65"));
+
+  SimulatedBoard b;                              // power-on: 300 ms / apagar / 80
+  b.start();
+  TEST_ASSERT_EQUAL_FLOAT(0.3f, b.tests().wheel(0).stall.cfg.time_s);
+  autonomo::AutoConfig cfg;
+  TEST_ASSERT_TRUE(autonomo::loadConfig(eeprom(), cfg));
+  TEST_ASSERT_TRUE(autonomo::applyConfig(b.tests(), cfg));
+  for (int i = 0; i < NUM_WHEELS; ++i) {
+    const control::StallConfig& sc = b.tests().wheel(i).stall.cfg;
+    TEST_ASSERT_EQUAL_FLOAT(1.2f, sc.time_s);
+    TEST_ASSERT_EQUAL(static_cast<int>(control::StallAction::Limit), static_cast<int>(sc.action));
+    TEST_ASSERT_EQUAL(65, sc.pwm_limit);
+  }
+
+  // Damaged values in the record fall back to the factory ones instead of breaking the run.
+  cfg.stall_ms = 7;
+  cfg.stall_action = 9;
+  cfg.stall_pwm = 0;
+  SimulatedBoard c;
+  c.start();
+  TEST_ASSERT_TRUE(autonomo::applyConfig(c.tests(), cfg));
+  const control::StallConfig& f = c.tests().wheel(0).stall.cfg;
+  TEST_ASSERT_EQUAL_FLOAT(0.3f, f.time_s);
+  TEST_ASSERT_EQUAL(static_cast<int>(control::StallAction::Shutdown), static_cast<int>(f.action));
+  TEST_ASSERT_EQUAL(STALL_PWM_LIMIT, f.pwm_limit);
+}
+
+// And it matters: with the wheel held 600 ms, the factory 300 ms / apagar stops the test, but
+// "trabado 2000" saved with auto lets the autonomous run get through the same stall.
+void test_autonomous_run_uses_the_saved_stall_time() {
+  auto run = [](const char* extra) {
+    eeprom().clear();
+    SimOptions o;
+    o.stall_wheel = 0;
+    o.stall_from_ms = 600;
+    o.stall_until_ms = 1200;
+    SimulatedBoard p(o);
+    p.start();
+    cmd(p, "ganancias 10 360 0");
+    if (extra) cmd(p, extra);
+    cmd(p, "auto pid 6 3 1500 1500");
+    LogRecorder rec;
+    runAutonomous(p, rec, 20000);
+    return std::string(p.tests().lastSummary().reason);
+  };
+  TEST_ASSERT_EQUAL_STRING("trabado", run(nullptr).c_str());
+  TEST_ASSERT_EQUAL_STRING("fin", run("trabado 2000").c_str());
 }
 
 int main() {
@@ -553,5 +700,10 @@ int main() {
   RUN_TEST(test_autonomous_has_a_total_time_limit);
   RUN_TEST(test_volcar_without_data_says_so);
   RUN_TEST(test_a_cut_test_is_dumped_with_a_warning);
+  RUN_TEST(test_autonomous_at_short_periods_keeps_up_with_a_slow_eeprom);
+  RUN_TEST(test_log_rate_is_set_by_the_eeprom_not_by_the_period);
+  RUN_TEST(test_auto_config_keeps_period_and_speed_method);
+  RUN_TEST(test_auto_config_keeps_the_stuck_wheel_settings);
+  RUN_TEST(test_autonomous_run_uses_the_saved_stall_time);
   return UNITY_END();
 }

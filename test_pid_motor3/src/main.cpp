@@ -15,8 +15,8 @@
 
 #include "config.h"
 #include "control/rueda.h"
+#include "autonomo_placa.h"
 #ifdef BOARD_MEGA
-#include "autonomo_avr.h"
 #include "hw_encoder_avr.h"
 #include "imu_avr.h"
 #else
@@ -41,6 +41,12 @@ TestRunner tests;
 void setup() {
   // First of all: every motor pin and STBY low.
   bridgesShutdownAll();
+
+#ifdef BOARD_MEGA
+  // STBY of driver 1 is wired to pin 29: HIGH before any motor init so the driver is awake.
+  pinMode(STBY_DRIVER1, OUTPUT);
+  digitalWrite(STBY_DRIVER1, HIGH);
+#endif
 
 #ifndef BOARD_MEGA
   // A bigger TX buffer so a burst of rows doesn't block the serial task.
@@ -72,9 +78,7 @@ void setup() {
     // Without the tasks nothing works; at least say it on the UART directly.
     Serial.println("# ERROR no pude crear las tareas o el temporizador");
   }
-#ifdef BOARD_MEGA
   autorun::begin(tests);   // armed by "auto": waits 5 s and runs once, if no computer is there
-#endif
 }
 
 void loop() {
@@ -84,7 +88,9 @@ void loop() {
   autorun::poll();
   imu::poll(tests.running());
 #else
-  // Everything happens in the two tasks. Arduino's loop just sleeps.
-  vTaskDelay(pdMS_TO_TICKS(1000));
+  // Everything happens in the two tasks. Arduino's loop only serves the autonomous mode (the
+  // wait, the LED, the log in flash): it runs at priority 1, under the control task.
+  autorun::poll();
+  vTaskDelay(pdMS_TO_TICKS(5));
 #endif
 }

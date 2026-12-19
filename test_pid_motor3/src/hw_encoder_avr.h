@@ -26,6 +26,11 @@ class ISRCounter : public control::PulseCounter {
   // The count is 32 bits and the AVR is 8: it is read with interrupts off.
   int32_t readAndClear() override;
   void clear() override;
+  // Edge time stamps for the "tiempo" speed method (micros() inside the interrupt, ~3 us
+  // per edge, only while it is on).
+  bool hasTimestamps() const override { return true; }
+  void setTimestamps(bool on) override;
+  void readWindow(control::EdgeWindow& w) override;
 
   bool hasChannelB() const { return has_b_; }
 

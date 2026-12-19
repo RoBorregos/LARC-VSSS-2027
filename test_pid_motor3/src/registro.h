@@ -1,8 +1,8 @@
 // registro.h
 // The compact on-EEPROM format of the Arduino Mega's autonomous mode, and nothing else:
 // no Arduino, no EEPROM, no TestRunner. Pure functions, so pio test -e native can check
-// them. The EEPROM side lives in autonomo.h/.cpp (portable) and autonomo_avr.cpp (the
-// real EEPROM, the boot sequence, the LED).
+// them. The store side lives in autonomo.h/.cpp (portable), autonomo_avr.cpp (the real
+// EEPROM) and autonomo_esp.cpp (a LittleFS file on the ESP32 boards, same map, bigger).
 //
 // Why a compact format: the Mega has 4096 bytes of EEPROM, and a CSV row is ~160
 // characters. Rows are stored as scaled integers (16 bits each) instead of text, and
@@ -19,6 +19,9 @@
 //   128..255   a copy of the AutoConfig used by the last run (so volcar prints its CONFIG)
 //   256..287   LogHeader   state of the log
 //   288..4095  rows        (3808 bytes)
+//
+// On the ESP32 boards the same map is a file: rows go from 288 to the end of the file (up to
+// AUTO_LOG_BYTES), so "volcar" and "leer-eeprom" read both boards the same way.
 
 #pragma once
 #include <math.h>
@@ -187,7 +190,14 @@ static_assert(sizeof(LogHeader) == HEADER_SIZE, "LogHeader must be exactly 32 by
 // ---------------------------------------------------------------------------
 
 inline uint8_t rowSize(uint8_t row_type) { return row_type == ROW_OMNI ? OMNI_SIZE : SINGLE_SIZE; }
-inline uint16_t capacityRows(uint8_t row_size) { return static_cast<uint16_t>(DATA_SIZE / row_size); }
+// Rows that fit in a store of store_size bytes (the same map: data starts at DATA_ADDR). The
+// Mega's EEPROM is 4096 bytes; the ESP32 boards use a file of AUTO_LOG_BYTES in LittleFS.
+inline uint16_t capacityRows(uint8_t row_size, uint32_t store_size) {
+  if (store_size <= DATA_ADDR) return 0;
+  const uint32_t n = (store_size - DATA_ADDR) / row_size;
+  return n > 65535u ? 65535u : static_cast<uint16_t>(n);
+}
+inline uint16_t capacityRows(uint8_t row_size) { return capacityRows(row_size, EEPROM_SIZE); }
 
 // The EEPROM takes ~3.4 ms per byte (datasheet 3.3 ms typical). I plan for 4 ms. A row of
 // 17 bytes then needs 68 ms of writing, so storing a row every 25 ms can't work: the
@@ -218,6 +228,18 @@ inline uint32_t coverageMs(uint8_t row_size, uint32_t period_ms) {
   const uint32_t step = static_cast<uint32_t>(baseDecimation(row_size, period_ms)) * period_ms;
   // 1/2 of the rows at x1, 1/4 at x2, 1/8 at x4, 1/8 at x8  =  2.5 x
   return cap * step * 5 / 2;
+}
+
+// A store that writes fast (the ESP32's flash file) keeps every control row, unless that
+// would not cover min_ms of test: then one of every N, the smallest N that does.
+inline uint16_t baseDecimationFast(uint8_t row_size, uint32_t period_ms, uint32_t store_size,
+                                   uint32_t min_ms) {
+  if (period_ms == 0) period_ms = 1;
+  const uint32_t cap = capacityRows(row_size, store_size);
+  if (cap == 0) return 1;
+  const uint32_t per_row = cap * period_ms;          // ms covered if every row is kept
+  const uint32_t n = (min_ms + per_row - 1) / per_row;
+  return static_cast<uint16_t>(n < 1 ? 1 : (n > 255 ? 255 : n));
 }
 
 // If every control row were stored (what "25 ms per row" would need), what fits, in ms.

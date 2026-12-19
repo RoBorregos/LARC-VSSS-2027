@@ -16,15 +16,17 @@ namespace {
 std::deque<Output> queue;
 unsigned max_length = 0;
 unsigned long dropped = 0;
+uint32_t dropped_total = 0;
+bool muted = false;
 
 void send(const Output& s) {
-  if (max_length == 0) return;
+  if (max_length == 0 || muted) return;
   if (dropped > 0 && queue.size() + 2 <= max_length) {
     Output warning;
     warning.type = OutputType::Text;
     std::snprintf(warning.text, TEXT_MAX,
                   "# AVISO se perdieron %lu renglones: la compu no alcanza a leer "
-                  "(revisa los baudios o usa 'periodo 25')\n",
+                  "(revisa los baudios o usa 'decimar <n>' o 'periodo 25')\n",
                   dropped);
     queue.push_back(warning);
     dropped = 0;
@@ -33,11 +35,25 @@ void send(const Output& s) {
     queue.push_back(s);
   } else {
     dropped++;
+    ++dropped_total;
   }
 }
 }  // namespace
 
+uint32_t droppedTotal() { return dropped_total; }
+
+void setMuted(bool m) { muted = m; }
+
+void textBlocking(const char* line) {
+  Output s;
+  s.type = OutputType::Text;
+  std::snprintf(s.text, TEXT_MAX, "%s", line);
+  queue.push_back(s);   // the computer's queue has no limit to wait for
+}
+
 bool init(unsigned queue_length) {
+  muted = false;
+  dropped_total = 0;
   queue.clear();
   max_length = queue_length;
   dropped = 0;

@@ -9,6 +9,7 @@ Ejemplos:
     python prueba_omni.py analizar ../datos/2026-12-07_18-00-00_omni.csv
     python prueba_omni.py ejemplo                # sin placa: simula la secuencia y la analiza
     python prueba_omni.py leer-eeprom --placa mega   # lo que guardó la Mega con 'auto ...' (luego 'volcar')
+    python prueba_omni.py leer-eeprom --placa esp32s3   # lo mismo en una ESP32 (el registro está en LittleFS)
     python prueba_omni.py secuencia --sim        # sin placa: el firmware DE VERDAD en la compu,
                                                  # con motores simulados (pio run -e sim)
     python prueba_omni.py rueda 1 2 --sim --sim-al-reves 1   # ¿qué se ve con un motor al revés?
@@ -574,7 +575,7 @@ def main():
     board.add_argument("--fixunadir", dest="fix_one_dir", action="store_true")
     board.add_argument("--pwm-max", type=int, help="tope del PWM (por defecto 180)")
     board.add_argument("--encoder", choices=("x1", "x2", "x4"))
-    board.add_argument("--periodo", dest="period", type=int, choices=(10, 25), help="periodo de control en ms")
+    board.add_argument("--periodo", dest="period", type=int, choices=range(2, 51), metavar="MS", help="periodo de control en ms")
     board.add_argument("--freno", dest="brake", action="store_true", help="frenar (no dejar libre) con PWM 0")
     board.add_argument("--signocero", dest="zero_sign", action="store_true",
                        help="en x1, con PWM 0 conservar el último signo (si no, se lee '+', como el robot)")
@@ -601,10 +602,10 @@ def main():
     a.add_argument("csv")
 
     e = sub.add_parser("ejemplo", parents=[show], help="sin placa: simular la secuencia")
-    e.add_argument("--periodo", dest="period", type=int, choices=(10, 25))
+    e.add_argument("--periodo", dest="period", type=int, choices=range(2, 51), metavar="MS")
 
     le = sub.add_parser("leer-eeprom", parents=[show],
-                        help="Mega: baja lo que guardó una prueba autónoma ('auto ...' + 'volcar') y lo analiza")
+                        help="baja lo que guardó una prueba autónoma ('auto ...' + 'volcar') y lo analiza (Mega o ESP32)")
     le.add_argument("--puerto", dest="port", metavar="PUERTO", help="ej. /dev/cu.usbserial-0001 o COM5 (si no, lo busca solo)")
     prueba_pid.add_board_option(le)
     le.set_defaults(board="mega")
