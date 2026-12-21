@@ -20,6 +20,43 @@ from vsss.strategies import STRATEGIES
 # Colors for each team's planned path (the tree and obstacles are shared)
 PATH_COLOR = {"blue": (80, 180, 255), "yellow": (255, 210, 60)}
 
+
+class MatchWithPlanDrawing(MatchVSS):
+    """A MatchVSS that also draws what the RRT planners are thinking.
+
+    planners = {"blue": strategy, "yellow": strategy}. Only the strategies that
+    plan (they have .path, .tree_edges and .obstacles, like RRTStriker) are drawn.
+    """
+
+    def __init__(self, planners, **kwargs):
+        super().__init__(**kwargs)
+        self.planners = {team: s for team, s in planners.items() if hasattr(s, "tree_edges")}
+
+    def _render(self):
+        super()._render()            # field, robots, scoreboard (already flipped: +y up)
+        r = self.field_renderer
+        height = self.window_size[1]
+        screen = self.window_surface
+
+        for team, planner in self.planners.items():
+            # The planner works in its team's perspective. Yellow sees the field
+            # rotated 180 degrees, so we undo it: (x, y) -> (-x, -y).
+            sign = -1 if team == "yellow" else 1
+
+            def to_px(p):
+                # meters (team perspective) -> pixels, with y flipped like MatchVSS does
+                x, y = sign * p[0], sign * p[1]
+                return int(x * r.scale + r.center_x), int(height - (y * r.scale + r.center_y))
+
+            for ox, oy, rad in planner.obstacles:                      # inflated obstacles
+                pygame.draw.circle(screen, (230, 90, 70), to_px((ox, oy)), int(rad * r.scale), 1)
+            for a, b in planner.tree_edges:                            # the RRT tree
+                pygame.draw.line(screen, (150, 210, 150), to_px(a), to_px(b), 1)
+            if planner.path and len(planner.path) > 1:                 # the path being followed
+                pygame.draw.lines(screen, PATH_COLOR[team], False,
+                                  [to_px(p) for p in planner.path], 3)
+
+
 p = argparse.ArgumentParser()
 p.add_argument("--blue", default="basic", choices=STRATEGIES)
 p.add_argument("--yellow", default="basic", choices=STRATEGIES)
@@ -32,14 +69,23 @@ p.add_argument("--show-rrt", nargs="?", const="both", choices=["blue", "yellow",
 p.add_argument("--markers", default="aruco", choices=["aruco", "colors"],
                help="how the robots' tops are drawn (press M in the window to switch)")
 args = p.parse_args()
+if args.show_rrt and args.no_window:
+    p.error("--show-rrt needs a window (don't use it with --no-window)")
 
 blue = STRATEGIES[args.blue]()
 yellow = STRATEGIES[args.yellow]()
 match_args = dict(omni_blue=not args.blue_differential, omni_yellow=args.yellow_omni,
                   duration_s=args.duration, markers=args.markers,
                   render_mode=None if args.no_window else "human")
-
-env = MatchVSS(**match_args)
+if args.show_rrt:
+    teams = {"blue": blue, "yellow": yellow}
+    if args.show_rrt != "both":
+        teams = {args.show_rrt: teams[args.show_rrt]}
+    env = MatchWithPlanDrawing(teams, **match_args)
+    if not env.planners:
+        print(f"--show-rrt {args.show_rrt}: that team doesn't use rrt, nothing extra to draw")
+else:
+    env = MatchVSS(**match_args)
 
 env.reset()
 time_over = False

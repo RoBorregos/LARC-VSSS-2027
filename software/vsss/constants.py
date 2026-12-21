@@ -60,6 +60,24 @@ DEFENDER_MAX_X_M = -0.1  # max x the defender may reach (keeps it in my own half
 GOALIE_GOAL_LINE_OFFSET_M = 0.07  # goalkeeper's x offset in front of my goal line
 GOALIE_LOOK_DEG = 90  # goalkeeper's heading (looks along +y, across the goal)
 
+# --- Strategy: rrt (RRTStriker and RRTRecoverStriker) ---
+# They also use STRIKER_ID, STRIKER_BEHIND_BALL_M and STRIKER_PUSH_PAST_BALL_M.
+
+RRT_ROBOT_RADIUS_M = 0.045  # robot approximated as a circle for planning
+RRT_MARGIN_M = 0.01  # extra safety distance around obstacles
+RRT_REPLAN_EVERY_STEPS = 10  # replan at least every 10 steps (0.25 s)
+RRT_ALIGNED_TOL_M = 0.04  # max distance to the 'behind' point to stop planning and push
+RRT_WAYPOINT_REACHED_M = 0.04  # a waypoint closer than this counts as reached
+RRT_TARGET_MOVED_M = 0.05  # replan if the plan ends farther than this from the target
+# RRTRecoverStriker only
+RECOVER_ANGLE_STEP_DEG = 15  # candidate approach points every 15 degrees around the ball
+RECOVER_STUCK_STEPS = 40  # window to detect a jam: 40 steps = 1 s
+RECOVER_STUCK_MOVE_M = 0.02  # in that window, robot AND ball moved less than this = jam
+RECOVER_BAN_STEPS = 80  # a push direction that failed is avoided for 2 s
+RECOVER_KEEP_BONUS = 0.3  # preference for the current direction (avoids flickering, dimensionless)
+RECOVER_MAX_ATTEMPTS = 3  # directions tried in the same step if RRT finds no path
+RECOVER_PUSH_TOL_M = 0.03  # how far off the push line (and past the approach point) still counts as ready
+
 # --- Control: position ---
 # Tuning parameters of position control (vsss/control), owned by the control
 # area; to be tuned on the real robot.
