@@ -6,6 +6,7 @@ CAMERA_ID = 0
 MEDIAN_KSIZE = 7                          
 MIN_AREA = 600
 CIRCULATY_THRESHOLD = 0.7
+PERIMETER_PERCENTAGE_THRESHOLD = 0.02
 CALIB_WINDOW = "Calibracion HSV"
 
 video = cv.VideoCapture(CAMERA_ID)
@@ -26,7 +27,7 @@ cv.createTrackbar("V max", CALIB_WINDOW, 255, 255, nothing)
 
 def classify(contour):
     perimeter = cv.arcLength(contour, True)
-    approx = cv.approxPolyDP(contour, 0.04 * perimeter, True)
+    approx = cv.approxPolyDP(contour, PERIMETER_PERCENTAGE_THRESHOLD * perimeter, True)
     vertices = len(approx)
     area = cv.contourArea(contour)
 
