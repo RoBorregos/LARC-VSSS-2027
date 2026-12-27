@@ -2,10 +2,10 @@ import cv2 as cv
 import numpy as np
 
 # --- Calibración ---
-CAMERA_ID = 2
-MEDIAN_KSIZE = 5                          
+CAMERA_ID = 0
+MEDIAN_KSIZE = 7                          
 MIN_AREA = 600
-
+CIRCULATY_THRESHOLD = 0.7
 CALIB_WINDOW = "Calibracion HSV"
 
 video = cv.VideoCapture(CAMERA_ID)
@@ -37,7 +37,7 @@ def classify(contour):
         return "Cuadrado" if 0.9 <= w / h <= 1.1 else "Rectangulo"
 
     circularity = 4 * np.pi * area / (perimeter ** 2)
-    if vertices >= 7 and circularity > 0.8:
+    if vertices >= 7 and circularity > CIRCULATY_THRESHOLD:
         return "Circulo"
     return "Poligono"
 
