@@ -1,5 +1,8 @@
+from pathlib import Path
+
 import cv2 as cv
 import numpy as np
+import yaml
 
 # --- Calibración ---
 CAMERA_ID = 0
@@ -8,6 +11,7 @@ MIN_AREA = 600
 CIRCULATY_THRESHOLD = 0.7
 PERIMETER_PERCENTAGE_THRESHOLD = 0.02
 CALIB_WINDOW = "Calibracion HSV"
+CALIB_FILE = Path(__file__).resolve().parent / "hsv_calibration.yaml"
 
 video = cv.VideoCapture(CAMERA_ID)
 
@@ -23,6 +27,18 @@ cv.createTrackbar("S min", CALIB_WINDOW, 0, 255, nothing)
 cv.createTrackbar("S max", CALIB_WINDOW, 255, 255, nothing)
 cv.createTrackbar("V min", CALIB_WINDOW, 0, 255, nothing)
 cv.createTrackbar("V max", CALIB_WINDOW, 255, 255, nothing)
+
+
+def save_calibration(lower, upper):
+    """Guarda los límites HSV (orden [H, S, V], escala de OpenCV) en CALIB_FILE."""
+    data = {"hsv": {"lower": lower, "upper": upper}}
+    try:
+        with open(CALIB_FILE, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None)
+    except OSError as e:
+        print(f"No se pudo guardar la calibracion: {e}")
+    else:
+        print(f"Calibracion guardada en {CALIB_FILE}")
 
 
 def classify(contour):
@@ -102,7 +118,10 @@ while True:
     grid = np.vstack([np.hstack(panels[:3]), np.hstack(panels[3:6])])
     cv.imshow("Vistas", grid)
 
-    if cv.waitKey(1) & 0xFF == ord("q"):
+    key = cv.waitKey(1) & 0xFF
+    if key == ord("r"):
+        save_calibration([h_min, s_min, v_min], [h_max, s_max, v_max])
+    elif key == ord("q"):
         break
 
 video.release()
