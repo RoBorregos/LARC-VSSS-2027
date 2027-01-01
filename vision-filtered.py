@@ -11,6 +11,7 @@ MIN_AREA = 600
 CIRCULATY_THRESHOLD = 0.7
 PERIMETER_PERCENTAGE_THRESHOLD = 0.02
 CALIB_WINDOW = "Calibracion HSV"
+VIEWS_WINDOW = "Vistas"
 CALIB_FILE = Path(__file__).resolve().parent / "hsv_calibration.yaml"
 
 video = cv.VideoCapture(CAMERA_ID)
@@ -20,7 +21,11 @@ def nothing(_):
     pass
 
 
-cv.namedWindow(CALIB_WINDOW)
+# WINDOW_NORMAL permite redimensionar con el mouse (el valor por defecto fija el tamaño)
+cv.namedWindow(VIEWS_WINDOW, cv.WINDOW_NORMAL | cv.WINDOW_KEEPRATIO)
+cv.resizeWindow(VIEWS_WINDOW, 1200, 600)
+cv.namedWindow(CALIB_WINDOW, cv.WINDOW_NORMAL)
+cv.resizeWindow(CALIB_WINDOW, 500, 300)
 cv.createTrackbar("H min", CALIB_WINDOW, 0, 179, nothing)
 cv.createTrackbar("H max", CALIB_WINDOW, 179, 179, nothing)
 cv.createTrackbar("S min", CALIB_WINDOW, 0, 255, nothing)
@@ -64,8 +69,6 @@ while True:
     if not ret:
         break
 
-    h, w = img.shape[:2]
-
     # --- Filtro HSV (calibrado con los trackbars) ---
     h_min = cv.getTrackbarPos("H min", CALIB_WINDOW)
     h_max = cv.getTrackbarPos("H max", CALIB_WINDOW)
@@ -108,15 +111,15 @@ while True:
     ]
     panels = []
     for name, view in views:
-        panel = cv.resize(view, (w // 2, h // 2))
-        cv.putText(panel, name, (10, 25), cv.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+        panel = view.copy()  # resolución completa: la ventana escala la imagen al redimensionarse
+        cv.putText(panel, name, (20, 50), cv.FONT_HERSHEY_SIMPLEX, 1.4, (255, 255, 0), 4)
         panels.append(panel)
 
     while len(panels) < 6:
         panels.append(np.zeros_like(panels[0]))
 
     grid = np.vstack([np.hstack(panels[:3]), np.hstack(panels[3:6])])
-    cv.imshow("Vistas", grid)
+    cv.imshow(VIEWS_WINDOW, grid)
 
     key = cv.waitKey(1) & 0xFF
     if key == ord("r"):
