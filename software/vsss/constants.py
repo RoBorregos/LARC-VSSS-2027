@@ -72,3 +72,44 @@ KP_ANG = 6.0     # angle gain: (rad/s) for each radian of error
 # Below this distance the robot is considered at the target and gets zero
 # linear speed.
 GO_TO_STOP_DIST_M = 1e-3
+
+# Communication constants (UDP / Wi-Fi) 
+
+"""UDP and Wi-Fi communication constants for the three VSSS robots.
+
+Current baseline from team notes and reference code:
+- Hardware: ESP32-S3 over Wi-Fi (router / hotspot test)
+- Transport: UDP between host computer (running ROS 2) and the 3 robots
+- TODO (pending confirmation with Carlos / firmware):
+  1. Exact IP addresses and ports for robots 0, 1, and 2 (and local host port)
+  2. Exact binary packet sizes and struct layouts for commands and telemetry
+  3. Exact handshake values (ping/pong) and watchdog timeout
+  4. Exact ROS 2 topic names and message types for sending/receiving data
+"""
+
+# --- Robots & Wi-Fi / UDP Endpoints ---
+ROBOT_IDS = (0, 1, 2)
+DEFAULT_PORT = 5005  # TODO: confirm port with Carlos / ESP32-S3 firmware
+LOCAL_LISTEN_PORT = 5006  # TODO: confirm local listen port on host PC
+
+# TODO: replace placeholder IPs/ports once robots connect to Wi-Fi / hotspot
+ROBOT_ENDPOINTS = {
+    0: {"ip": "127.0.0.1", "port": DEFAULT_PORT},
+    1: {"ip": "127.0.0.1", "port": DEFAULT_PORT},
+    2: {"ip": "127.0.0.1", "port": DEFAULT_PORT},
+}
+
+# --- Socket & Packet Settings ---
+SOCKET_BUFFER_SIZE = 2048
+SOCKET_TIMEOUT_S = 0.2  # TODO: tune/confirm for Wi-Fi hotspot latency
+WATCHDOG_TIME_NS = int(2.0 * 1e9)  # TODO: confirm telemetry timeout with Carlos / firmware
+
+# TODO: confirm whether ESP32-S3 firmware uses ping/pong handshake and exact byte sizes
+PING_NUMBER = 50056
+PONG_NUMBER = 50057
+INIT_PACKET_SIZE = 4
+STATE_PACKET_SIZE = 16
+
+# --- ROS 2 Topics (TODO: confirm exact topic names and msg types with Carlos) ---
+# TODO: confirm topic name(s) and message type for sending data to all 3 robots
+# TODO: confirm topic name(s) and message type for receiving data from all 3 robots
