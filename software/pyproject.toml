@@ -20,4 +20,4 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["vsss", "vsss.strategies", "vsss.control"]
+packages = ["vsss", "vsss.strategies", "vsss.control", "vsss.planning"]
